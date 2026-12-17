@@ -12,7 +12,9 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       # Reviewed dtolnay/rust-toolchain commit 683b588c487a69d01f6c6ddf40f036ff682cc2c8 (1.99.1 patch release).
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
@@ -21,6 +23,24 @@ jobs:
       - name: Install GTK build dependencies
         run: sudo apt-get update && sudo apt-get install -y pkg-config libgtk-4-dev libadwaita-1-dev
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --workspace
-      - run: cargo build --workspace
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --workspace
+      - name: Test NetworkManager on a private bus
+        run: |
+          sudo apt-get install -y dbus-daemon python3-dbus python3-gi
+          dbus-run-session -- /usr/bin/python3 scripts/test-networkmanager.py
+
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+      - name: Test JNI, lint and verify both APKs
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          bash android/ci.sh

@@ -1,0 +1,55 @@
+plugins {
+    id 'com.android.application' version '8.13.0'
+    id 'org.jetbrains.kotlin.android' version '2.2.21'
+}
+
+def workspaceVersion = providers.exec {
+    workingDir rootProject.projectDir.parentFile
+    commandLine 'python3', 'android/version.py'
+}.standardOutput.asText.get().trim().split(' ')
+
+android {
+    namespace 'it.ossacolsale.roam'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+
+    defaultConfig {
+        applicationId 'it.ossacolsale.roam'
+        minSdk 26
+        // Side-loaded compatibility build. API 29+ disables saved-profile switching.
+        //noinspection ExpiredTargetSdkVersion
+        targetSdk 28
+        versionName workspaceVersion[0]
+        versionCode workspaceVersion[1].toInteger()
+        ndk { abiFilters 'arm64-v8a' }
+    }
+
+    buildTypes {
+        debug { applicationIdSuffix '.dev' }
+    }
+    sourceSets.main.jniLibs.srcDir layout.buildDirectory.dir('native')
+    packaging.jniLibs.useLegacyPackaging = false
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}
+
+def nativeBuild = tasks.register('nativeBuild', Exec) {
+    workingDir rootProject.projectDir.parentFile
+    commandLine 'bash', 'android/native/build.sh'
+}
+tasks.named('preBuild').configure { dependsOn nativeBuild }
+
+def hostBuild = tasks.register('hostBuild', Exec) {
+    workingDir rootProject.projectDir.parentFile
+    commandLine 'cargo', 'build', '--locked', '-p', 'roam-android'
+}
+tasks.withType(Test).configureEach {
+    dependsOn hostBuild
+    systemProperty 'java.library.path', file('../../target/debug').absolutePath
+}

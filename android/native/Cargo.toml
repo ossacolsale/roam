@@ -1,0 +1,13 @@
+[package]
+name = "roam-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+roam-core.workspace = true
+jni = { version = "0.21", default-features = false }

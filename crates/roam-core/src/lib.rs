@@ -314,6 +314,16 @@ impl Engine {
     /// Evaluate one observation. `eligible_profiles` is rechecked here, even if
     /// the backend has already filtered APs, so an unknown network cannot win.
     pub fn evaluate(&mut self, snapshot: &Snapshot) -> Decision {
+        self.evaluate_inner(snapshot, false)
+    }
+
+    /// For backends with per-scan timestamps on the same monotonic clock.
+    /// Cached results remain eligible but cannot advance candidate history.
+    pub fn evaluate_scans(&mut self, snapshot: &Snapshot) -> Decision {
+        self.evaluate_inner(snapshot, true)
+    }
+
+    fn evaluate_inner(&mut self, snapshot: &Snapshot, timestamped: bool) -> Decision {
         let policy = Policy::from(self.config.responsiveness);
         self.suppressed.retain(|_, v| v.until > snapshot.now);
         self.failed_until.retain(|_, until| *until > snapshot.now);
@@ -391,11 +401,22 @@ impl Engine {
                 continue;
             }
             let k = key(profile, &ap.bssid);
-            self.observe(&k, signal, snapshot.now);
+            let observed = if timestamped {
+                ap.observed_at
+            } else {
+                snapshot.now
+            };
+            if timestamped
+                && (observed > snapshot.now
+                    || self.tracks.get(&k).is_some_and(|t| observed < t.last_seen))
+            {
+                continue;
+            }
+            self.observe(&k, signal, observed);
             let track = &self.tracks[&k];
             if track.unstable()
                 || track.consecutive < policy.confirmations
-                || snapshot.now.saturating_sub(track.first_seen) < policy.candidate_stable_secs
+                || observed.saturating_sub(track.first_seen) < policy.candidate_stable_secs
             {
                 continue;
             }

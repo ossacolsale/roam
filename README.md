@@ -1,4 +1,8 @@
-# Roam: automatic Wi-Fi roaming for Linux
+# Roam · automatic Wi-Fi roaming
+
+**Experimental Android support** is available for arm64 devices. See the
+[Android guide](android/README.md) for installation, compatibility limits,
+privacy, testing and signing. The desktop instructions below apply to Linux.
 
 Roam is a local-only, privacy-first Linux application for automatic roaming
 between saved Wi-Fi networks. It watches NetworkManager and can switch between
@@ -52,27 +56,34 @@ To install the Debian/Ubuntu package, download the `.deb` and install it with:
 sudo apt install ./roam_*_amd64.deb
 ```
 
-The GitHub release workflow creates a prerelease with the Linux x86_64 archive,
-Debian/Ubuntu package, and checksums from a matching version tag. To prepare a
-release, update the workspace version in `Cargo.toml`, commit the release
-changes, then create and push the matching immutable tag (for example,
-`v0.1.1`):
+After extracting the Linux archive, run `scripts/install-archive.sh` from
+the extracted directory to install or update it.
+
+## Releases
+
+The next proposed prerelease is **v0.2.0-rc.1**. Configure
+[Android release signing](android/README.md#release-signing) before tagging.
+Update the workspace version, lockfile and package metadata together. After
+review and authorization, commit the changes and push the matching immutable tag.
 
 ```sh
-git tag -a v0.1.1 -m "Roam v0.1.1"
-git push origin v0.1.1
+git tag -a v0.2.0-rc.1 -m "Roam v0.2.0-rc.1"
+git push origin v0.2.0-rc.1
 ```
 
-Pushing the tag starts the release workflow. Alternatively, use
-**Actions → Linux release → Run workflow** and enter a tag that already exists
-on GitHub; a missing tag stops with an explanatory error. The workflow checks
-out that tag, runs formatting, lint, test, and release-build checks, packages
-and validates the archive and `.deb`, then creates or updates the GitHub
-prerelease. Rerun the same tag from the corrected default branch when the
-workflow needs a fix; the tag stays in place and artifacts are rebuilt from
-that tag's commit. The archive is not a distro package;
-after extracting one, run `scripts/install-archive.sh` from the extracted
-directory to install or update it.
+A tag push starts **Release**. To retry, choose **Actions → Release → Run
+workflow** on the corrected default branch and enter the existing tag.
+The workflow verifies its version and builds from that tag’s commit. Never
+move a tag. A retry updates the same GitHub prerelease with freshly checked
+artifacts. The original v0.1.0 contains the Linux archive and v0.1.1 adds
+the Debian package. Those tags remain Linux-only.
+
+New releases include the Linux archive, Debian package, signed
+`roam-<version>-android.apk` and `SHA256SUMS`. Download all assets into
+one directory and run `sha256sum -c SHA256SUMS`. The workflow blocks the
+entire release if signing or verification fails.
+
+## Linux prerequisites
 
 Roam requires Linux, NetworkManager, systemd user services, GTK4, and
 libadwaita. It does not support iwd-only, ConnMan, or raw `wpa_supplicant`
@@ -209,15 +220,18 @@ hardware.
 
 The workspace contains `roam-core` (policy and deterministic tests),
 `roam-networkmanager` (direct D-Bus access), `roamd` (background user service
-and local Unix socket IPC), and `roam-ui` (GTK4/libadwaita client). The daemon
+and local Unix socket IPC), `roam-ui` (GTK4/libadwaita client) and
+`roam-android` (JNI bridge). The daemon
 reacts to NetworkManager D-Bus signals and uses a 10-second fallback check.
 It requests scans only while seeking candidates, with a rate limit.
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features
-cargo test --workspace
-cargo build --workspace
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo test --locked --workspace
+cargo build --locked --workspace
+# Requires dbus-daemon, python3-dbus and python3-gi
+dbus-run-session -- /usr/bin/python3 scripts/test-networkmanager.py
 ```
 
 ## Security and help
@@ -231,7 +245,7 @@ project landing page.
 ## Project links
 
 - [Source repository](https://github.com/ossacolsale/roam)
-- [GitHub Releases (none published yet)](https://github.com/ossacolsale/roam/releases)
+- [GitHub Releases](https://github.com/ossacolsale/roam/releases)
 - [Installation and development instructions](README.md#install)
 - [Issue tracker](https://github.com/ossacolsale/roam/issues)
 - [Privacy and security](SECURITY.md)

@@ -1,10 +1,11 @@
 Name:           roam
-Version:        0.1.0
-Release:        3%{?dist}
+%global upstream_version 0.2.0-rc.1
+Version:        0.2.0~rc.1
+Release:        1%{?dist}
 Summary:        Local Wi-Fi roaming assistant
 License:        MIT
 URL:            https://github.com/ossacolsale/roam
-Source0:        https://github.com/ossacolsale/roam/archive/refs/tags/v%{version}.tar.gz
+Source0:        https://github.com/ossacolsale/roam/archive/refs/tags/v%{upstream_version}.tar.gz
 BuildRequires:  cargo rust gtk4-devel libadwaita-devel gcc pkgconf-pkg-config
 Requires:       NetworkManager
 Requires:       systemd
@@ -16,7 +17,7 @@ selected saved NetworkManager Wi-Fi profiles when the current connection
 becomes weak or unstable.
 
 %prep
-%autosetup -n roam-%{version}
+%autosetup -n roam-%{upstream_version}
 
 %build
 cargo build --release --workspace

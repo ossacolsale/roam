@@ -1,0 +1,143 @@
+# Roam for Android · experimental
+
+This arm64 app uses the Linux decision engine directly through JNI. Android
+replaces NetworkManager, GTK and systemd with public Wi-Fi APIs, a Kotlin
+activity and a user-started foreground service. The Linux requirements for
+same-SSID roaming, login startup, XDG storage and IPC apply only on Linux.
+
+## Try it
+
+Use Android 8 (API 26) or later with two saved, accessible networks with
+different names. Install only an APK whose origin and SHA-256 you trust.
+The development app uses `it.ossacolsale.roam.dev`. Releases use
+`it.ossacolsale.roam`. Neither replaces Roam Test. Development keys vary
+between machines. Uninstall a previous development copy if its signer
+differs. This erases its selections.
+
+1. Enable Wi-Fi, device location, precise location access and notifications.
+   On Android 13+ the system controls the initial notification prompt for
+   this target. After denial use app settings. Tap **Aggiorna reti e permessi**.
+2. Select the connected profile and at least one other. None is preselected.
+   Choose Automatic or Confirm and Low, Medium (default) or High responsiveness.
+   Tap **Avvia monitoraggio**. Stop before editing selections or changing
+   networks manually.
+3. In Confirm mode use **Cambia** or **Ignora** in the app or notification.
+   Prompts expire after 30 seconds. A new candidate invalidates the old action.
+   Use **Stop** in either place. A request already handed to Android can still
+   complete. Check the active network after any interruption.
+4. **Copia report anonimo** copies at most 50 recent status changes from
+   memory. The report includes dBm, screen and power state, association and
+   IPv4 presence. It excludes names, network IDs, addresses and keys.
+
+### Samsung acceptance check
+
+Start on the weaker of two trusted saved networks with Automatic and Medium.
+With the app visible, move towards the second network. Allow several fresh
+scans. Check for sustained degradation, a stronger candidate and a single
+confirmed association. Stay there for at least two minutes and check that
+the device does not oscillate. Stop, return manually to the first network,
+restart monitoring and repeat with the screen off. Inspect the report after
+unlocking. Repeat in Confirm mode and decline once. A system-initiated switch
+can occur independently. A missing scan, service suspension or a blocked API
+is inconclusive. Record the Android version, power-saving state and anonymous
+report. Do not share network names or screenshots of the list.
+
+The supplied Samsung SM-A346B Android 16 experiment measured three forced
+foreground switches in 6, 4 and 6 seconds. Only the simulated actuator test
+replays this sequence. It is not evidence that automatic roaming, background
+scanning or a particular access point works on that handset.
+
+## Limits and privacy
+
+* The APK deliberately targets API 28 to retain the compatibility behavior of
+  [legacy Wi-Fi APIs](https://developer.android.com/about/versions/10/privacy/changes).
+  It is distributed outside Google Play and misses protections enforced by
+  later targets. Android may grant broader location access for legacy apps.
+  No background location permission is requested explicitly. Devices may
+  hide profiles, throttle scans or block installation and switching.
+  Keep system protections enabled. Compatibility can disappear.
+* Only user-selected profiles with unambiguous names and compatible security
+  are eligible. Identical session rows collapse by ID. Conflicting IDs and
+  ambiguous profiles are excluded. Unquoted or hidden names, legacy WEP scans
+  and unsupported security types cannot be matched reliably. The system picks
+  the actual BSSID. Same-name APs of the current network never compete.
+  Selection is stored as HMAC-SHA256 of security and name with a local
+  Android Keystore key. A replacement with identical name and security cannot
+  always be distinguished across sessions. Review selections after editing
+  saved networks. Backup and Internet access are disabled.
+* The service reads passive [Wi-Fi scan results](https://developer.android.com/develop/connectivity/wifi/wifi-scan)
+  and the current connection every five seconds and reacts to scan broadcasts.
+  During degradation or search it requests a scan at most once per 30 seconds
+  when recent results are missing. Android can delay or deny requests.
+  Scan timestamps use microseconds since boot, converted to seconds for the
+  core. Future results and results older than 30 seconds are ignored.
+  Repeated cached observations cannot advance candidate stability.
+  For RSSI from −126 through −1 dBm, quality is `clamp(2 × (dBm + 100), 0, 100)`.
+  This approximation needs field calibration.
+* Roam takes no wake lock. Doze and vendor power saving can pause or stop
+  monitoring. Gaps over one minute stop the session. A switch uses
+  `enableNetwork(id, true)` after a second eligibility check, without an
+  initial disconnect. Android can remember that preference. Association needs
+  three consecutive completed readings of the expected ID about one second
+  apart within 25 seconds. IPv4 presence is separate. Internet reachability
+  is never tested. Failure or an unexpected connection stops the session
+  without forced retries or rollback.
+
+## Build and validation
+
+Use Linux x86_64, JDK 17, Python 3.11+, Rust stable, Android SDK Platform 35,
+Build Tools 35.0.0, NDK 28.2.13676358 and GNU binutils. Set `ANDROID_HOME`.
+Override `ANDROID_NDK_HOME` for another local NDK. From the repository root:
+
+```sh
+rustup target add aarch64-linux-android
+cargo test --locked -p roam-core -p roam-android
+android/gradlew -p android testDebugUnitTest lintDebug assembleDebug assembleRelease
+bash android/verify.sh android/app/build/outputs/apk/debug/app-debug.apk debug
+bash android/verify.sh android/app/build/outputs/apk/release/app-release-unsigned.apk unsigned
+```
+
+Unit tests run the host JNI library with a synthetic radio. The NDK build
+links only the Rust bridge and its dependencies. The verifier checks the
+assembled manifest, permissions, signing state, ZIP integrity, ABI and
+[16 KiB alignment](https://developer.android.com/guide/practices/page-sizes).
+The sole lint exception for the expired Play target is scoped to the target
+declaration. Deprecated Wi-Fi calls are isolated in the Android adapter.
+
+## Release signing
+
+Before authorizing the first Android tag, create a **dedicated permanent**
+PKCS12 key on a trusted offline machine, outside this checkout. Enter a long
+unique password interactively. Keep encrypted offline backups of the key and
+password separately. Losing the key prevents in-place updates.
+
+```sh
+umask 077
+keytool -genkeypair -keystore roam-release.p12 -storetype PKCS12 -alias roam \
+  -keyalg RSA -keysize 4096 -validity 12000 -dname "CN=Roam Android Release"
+keytool -exportcert -keystore roam-release.p12 -alias roam | sha256sum
+```
+
+Configure the repository variable **ANDROID_CERT_SHA256** with the 64 hex
+digits of the certificate digest. Create the **android-signing** GitHub
+environment, restrict it to reviewed release tags and the protected default
+branch for manual retries, and protect tag creation. Give only this
+environment the secrets **ANDROID_KEYSTORE_BASE64** (single-line base64 of
+the file) and **ANDROID_KEYSTORE_PASSWORD** (the same password for key and
+store). On a trusted machine with authenticated GitHub CLI, pipe the file
+directly and use the hidden prompt for the password.
+
+```sh
+base64 -w0 roam-release.p12 | gh secret set ANDROID_KEYSTORE_BASE64 --env android-signing --repo ossacolsale/roam
+gh secret set ANDROID_KEYSTORE_PASSWORD --env android-signing --repo ossacolsale/roam
+```
+
+Never use a debug or prototype key, paste credentials into chat or put them
+in Gradle properties. PR builds have no signing credentials. Only the signing
+job receives secrets and it runs no repository code. A missing key, missing
+or unexpected digest, invalid package or checksum blocks publication.
+
+`version.py` reads the workspace version. Each major, minor and patch triplet
+has 100 codes, using base 1000 for minor and patch. RCs use slots 1–98,
+stable uses 99. Publish increasing versions only. A retry preserves the code.
+See the [tag and retry procedure](../README.md#releases).

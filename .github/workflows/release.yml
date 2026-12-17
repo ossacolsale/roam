@@ -1,4 +1,4 @@
-name: Linux release
+name: Release
 
 on:
   push:
@@ -22,10 +22,13 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.target.outputs.tag }}
+      commit: ${{ steps.target.outputs.commit }}
+      android: ${{ steps.target.outputs.android }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       # Reviewed dtolnay/rust-toolchain commit 683b588c487a69d01f6c6ddf40f036ff682cc2c8 (1.99.1 patch release).
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
@@ -46,20 +49,33 @@ jobs:
             git fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag"
           fi
           git show-ref --verify --quiet "refs/tags/$tag"
-          git checkout --detach "$tag"
+          git checkout --detach "refs/tags/$tag"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          fi
           cargo metadata --no-deps --format-version 1 --locked > /dev/null
           version="${tag#v}"
           workspace_version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
           test "$version" = "$workspace_version"
+          case "$tag" in
+            v0.1.0|v0.1.1) android=false ;;
+            *)
+              test -f android/app/build.gradle
+              python3 android/version.py
+              android=true ;;
+          esac
+          echo "android=$android" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
 
   build:
     needs: validate-target
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.validate-target.outputs.tag }}
+          persist-credentials: false
+          ref: ${{ needs.validate-target.outputs.commit }}
       # Reviewed dtolnay/rust-toolchain commit 683b588c487a69d01f6c6ddf40f036ff682cc2c8 (1.99.1 patch release).
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
@@ -68,10 +84,10 @@ jobs:
       - name: Install GTK build dependencies
         run: sudo apt-get update && sudo apt-get install -y pkg-config libgtk-4-dev libadwaita-1-dev
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --workspace
       - run: cargo build --release --workspace --locked
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: roam-binaries-${{ needs.validate-target.outputs.tag }}
           path: |
@@ -80,14 +96,80 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  android:
+    needs: validate-target
+    if: needs.validate-target.outputs.android == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ needs.validate-target.outputs.commit }}
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+      - name: Test JNI, lint and verify both APKs
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          bash android/ci.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unsigned-${{ needs.validate-target.outputs.tag }}
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: [validate-target, android]
+    runs-on: ubuntu-24.04
+    environment: android-signing
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: unsigned-${{ needs.validate-target.outputs.tag }}
+      - name: Ensure signing tools are installed
+        run: |
+          if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          fi
+      # No source checkout or Gradle in the job with the signing key.
+      - name: Sign release APK
+        env:
+          RELEASE_TAG: ${{ needs.validate-target.outputs.tag }}
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SIGNER_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE:?Missing Android keystore}" "${PASSWORD:?Missing keystore password}" "${SIGNER_SHA256:?Missing certificate digest}"
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/roam.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEYSTORE" | base64 --decode > "$key"
+          unset KEYSTORE
+          apk="roam-${RELEASE_TAG#v}-android.apk"
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$signer" sign --ks "$key" --ks-key-alias roam --ks-pass env:PASSWORD --key-pass env:PASSWORD --out "$apk" app-release-unsigned.apk
+          unset PASSWORD
+          cert=$("$signer" verify --print-certs "$apk" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p')
+          [[ "$cert" =~ ^[0-9a-f]{64}$ && "$cert" == "${SIGNER_SHA256,,}" ]]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed-${{ needs.validate-target.outputs.tag }}
+          path: roam-*-android.apk
+          if-no-files-found: error
+          retention-days: 1
+
   package:
     needs: [validate-target, build]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.validate-target.outputs.tag }}
-      - uses: actions/download-artifact@v7
+          persist-credentials: false
+          ref: ${{ needs.validate-target.outputs.commit }}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: roam-binaries-${{ needs.validate-target.outputs.tag }}
           path: target/release
@@ -97,7 +179,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"
-          deb_version="${version/-/~}"
+          deb_version="${version/-/\~}"
           root="roam-${version}-linux-x86_64"
           mkdir -p "$root/bin" "$root/share/applications" "$root/share/systemd/user" "$root/share/icons/hicolor/scalable/apps" "$root/share/metainfo" "$root/scripts"
           install -m755 target/release/roamd target/release/roam-ui "$root/bin/"
@@ -109,30 +191,33 @@ jobs:
           install -m644 README.md SECURITY.md LICENSE "$root/"
           tar -czf "${root}.tar.gz" "$root"
 
-          deb_root="roam-${version}-debian-amd64"
-          mkdir -p "$deb_root/DEBIAN" \
-            "$deb_root/usr/bin" \
-            "$deb_root/usr/lib/systemd/user/default.target.wants" \
-            "$deb_root/usr/share/applications" \
-            "$deb_root/usr/share/metainfo" \
-            "$deb_root/usr/share/icons/hicolor/scalable/apps" \
-            "$deb_root/usr/share/doc/roam"
-          sed "s/@VERSION@/${deb_version}/" packaging/debian/control.in > "$deb_root/DEBIAN/control"
-          install -m755 packaging/debian/preinst packaging/debian/prerm packaging/debian/postinst packaging/debian/postrm "$deb_root/DEBIAN/"
-          install -m755 target/release/roamd target/release/roam-ui "$deb_root/usr/bin/"
-          install -m644 systemd/roam.service "$deb_root/usr/lib/systemd/user/"
-          ln -s ../roam.service "$deb_root/usr/lib/systemd/user/default.target.wants/roam.service"
-          install -m644 packaging/org.roam.WifiRoaming.desktop "$deb_root/usr/share/applications/"
-          install -m644 packaging/org.roam.WifiRoaming.metainfo.xml "$deb_root/usr/share/metainfo/"
-          install -m644 assets/icons/hicolor/scalable/apps/org.roam.WifiRoaming.svg "$deb_root/usr/share/icons/hicolor/scalable/apps/"
-          for size in 16 24 32 48 64 128 256 512; do
-            install -Dm644 "assets/icons/hicolor/${size}x${size}/apps/org.roam.WifiRoaming.png" \
-              "$deb_root/usr/share/icons/hicolor/${size}x${size}/apps/org.roam.WifiRoaming.png"
-          done
-          install -m644 README.md SECURITY.md LICENSE "$deb_root/usr/share/doc/roam/"
-          dpkg-deb --build --root-owner-group "$deb_root" "roam_${deb_version}_amd64.deb"
-          sha256sum "${root}.tar.gz" "roam_${deb_version}_amd64.deb" > SHA256SUMS
-      - uses: actions/upload-artifact@v7
+          sha256sum "${root}.tar.gz" > SHA256SUMS
+          if [[ "$version" != 0.1.0 ]]; then
+            deb_root="roam-${version}-debian-amd64"
+            mkdir -p "$deb_root/DEBIAN" \
+              "$deb_root/usr/bin" \
+              "$deb_root/usr/lib/systemd/user/default.target.wants" \
+              "$deb_root/usr/share/applications" \
+              "$deb_root/usr/share/metainfo" \
+              "$deb_root/usr/share/icons/hicolor/scalable/apps" \
+              "$deb_root/usr/share/doc/roam"
+            sed "s/@VERSION@/${deb_version}/" packaging/debian/control.in > "$deb_root/DEBIAN/control"
+            install -m755 packaging/debian/preinst packaging/debian/prerm packaging/debian/postinst packaging/debian/postrm "$deb_root/DEBIAN/"
+            install -m755 target/release/roamd target/release/roam-ui "$deb_root/usr/bin/"
+            install -m644 systemd/roam.service "$deb_root/usr/lib/systemd/user/"
+            ln -s ../roam.service "$deb_root/usr/lib/systemd/user/default.target.wants/roam.service"
+            install -m644 packaging/org.roam.WifiRoaming.desktop "$deb_root/usr/share/applications/"
+            install -m644 packaging/org.roam.WifiRoaming.metainfo.xml "$deb_root/usr/share/metainfo/"
+            install -m644 assets/icons/hicolor/scalable/apps/org.roam.WifiRoaming.svg "$deb_root/usr/share/icons/hicolor/scalable/apps/"
+            for size in 16 24 32 48 64 128 256 512; do
+              install -Dm644 "assets/icons/hicolor/${size}x${size}/apps/org.roam.WifiRoaming.png" \
+                "$deb_root/usr/share/icons/hicolor/${size}x${size}/apps/org.roam.WifiRoaming.png"
+            done
+            install -m644 README.md SECURITY.md LICENSE "$deb_root/usr/share/doc/roam/"
+            dpkg-deb --build --root-owner-group "$deb_root" "roam_${deb_version}_amd64.deb"
+            sha256sum "roam_${deb_version}_amd64.deb" >> SHA256SUMS
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: roam-release-${{ needs.validate-target.outputs.tag }}
           path: |
@@ -143,12 +228,48 @@ jobs:
           retention-days: 1
 
   validate-artifact:
-    needs: [validate-target, package]
+    needs: [validate-target, package, sign]
+    if: >-
+      !cancelled() && needs.package.result == 'success' &&
+      (needs.sign.result == 'success' ||
+       (needs.validate-target.outputs.android == 'false' && needs.sign.result == 'skipped'))
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: roam-release-${{ needs.validate-target.outputs.tag }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: needs.validate-target.outputs.android == 'true'
+        with:
+          ref: ${{ needs.validate-target.outputs.commit }}
+          persist-credentials: false
+          path: source
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: needs.validate-target.outputs.android == 'true'
+        with:
+          name: signed-${{ needs.validate-target.outputs.tag }}
+      - name: Ensure signing tools are installed
+        if: needs.validate-target.outputs.android == 'true'
+        run: |
+          if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          fi
+      - name: Validate signed Android package
+        if: needs.validate-target.outputs.android == 'true'
+        env:
+          RELEASE_TAG: ${{ needs.validate-target.outputs.tag }}
+          SIGNER_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          apk="roam-${RELEASE_TAG#v}-android.apk"
+          (cd source && bash android/verify.sh "../$apk" signed)
+          sha256sum "$apk" >> SHA256SUMS
+          cp "$apk" corrupt.apk
+          printf 'broken' | dd of=corrupt.apk bs=1 seek=128 conv=notrunc status=none
+          if "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify corrupt.apk >/dev/null 2>&1; then
+            echo "Corrupt APK passed signature verification" >&2
+            exit 1
+          fi
       - name: Validate archive contents, integrity, and checksums
         env:
           RELEASE_TAG: ${{ needs.validate-target.outputs.tag }}
@@ -156,8 +277,6 @@ jobs:
           set -euo pipefail
           archive=(roam-*-linux-x86_64.tar.gz)
           test "${#archive[@]}" -eq 1
-          deb=(roam_*_amd64.deb)
-          test "${#deb[@]}" -eq 1
           tar -tzf "${archive[0]}" > archive-files.txt
           gzip -t "${archive[0]}"
           sha256sum -c SHA256SUMS
@@ -216,7 +335,9 @@ jobs:
             exit 1
           fi
           version="${RELEASE_TAG#v}"
-          deb_version="${version/-/~}"
+          if [[ "$version" == 0.1.0 ]]; then exit 0; fi
+          deb_version="${version/-/\~}"
+          deb=("roam_${deb_version}_amd64.deb")
           test "$(dpkg-deb -f "${deb[0]}" Package)" = roam
           test "$(dpkg-deb -f "${deb[0]}" Version)" = "$deb_version"
           test "$(dpkg-deb -f "${deb[0]}" Architecture)" = amd64
@@ -268,27 +389,46 @@ jobs:
             exit 1
           fi
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: validated-${{ needs.validate-target.outputs.tag }}
+          path: |
+            roam-*-linux-x86_64.tar.gz
+            roam_*_amd64.deb
+            roam-*-android.apk
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 1
+
   publish:
     needs: [validate-target, validate-artifact]
+    if: "!cancelled() && needs.validate-artifact.result == 'success'"
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: roam-release-${{ needs.validate-target.outputs.tag }}
+          name: validated-${{ needs.validate-target.outputs.tag }}
       - name: Create or update GitHub prerelease
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          EXPECTED_COMMIT: ${{ needs.validate-target.outputs.commit }}
           RELEASE_TAG: ${{ needs.validate-target.outputs.tag }}
         run: |
           set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          files=("roam-${version}-linux-x86_64.tar.gz")
+          if [[ "$version" != 0.1.0 ]]; then files+=("roam_${version/-/\~}_amd64.deb"); fi
+          if [[ "$version" != 0.1.0 && "$version" != 0.1.1 ]]; then files+=("roam-${version}-android.apk"); fi
+          sha256sum "${files[@]}" | cmp - SHA256SUMS
+          test "$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha)" = "$EXPECTED_COMMIT"
           title="Roam $RELEASE_TAG"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release edit "$RELEASE_TAG" --title "$title" --prerelease
           else
             gh release create "$RELEASE_TAG" --verify-tag --title "$title" --prerelease \
-              --notes "Linux x86_64 binary archive and Debian/Ubuntu amd64 package. See the repository README for supported systems, installation, and known limitations."
+              --notes "Roam prerelease. Android support, when included, is experimental. See the repository README for supported systems, installation, and known limitations."
           fi
-          gh release upload "$RELEASE_TAG" roam-*-linux-x86_64.tar.gz roam_*_amd64.deb SHA256SUMS --clobber
+          gh release upload "$RELEASE_TAG" "${files[@]}" SHA256SUMS --clobber

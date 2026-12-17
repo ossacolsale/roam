@@ -1,3 +1,9 @@
+roam (0.2.0~rc.1-1) UNRELEASED; urgency=medium
+
+  * Update the D-Bus backend and Rust dependencies for the release candidate.
+
+ -- Roam contributors <ossacolsale@users.noreply.github.com>  Thu, 17 Dec 2026 20:30:00 +0100
+
 roam (0.1.1-2) unstable; urgency=medium
 
   * Require a private per-user runtime directory for the shared IPC socket.

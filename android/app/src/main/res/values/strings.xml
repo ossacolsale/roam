@@ -1,0 +1,4 @@
+<resources>
+    <string name="mode">Chiedi conferma (spento = automatica)</string>
+    <string name="profile">%1$s · %2$s</string>
+</resources>

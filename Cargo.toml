@@ -5,13 +5,14 @@ members = [
     "crates/roam-networkmanager",
     "crates/roamd",
     "crates/roam-ui",
+    "android/native",
 ]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0-rc.1"
 edition = "2021"
 license = "MIT"
-rust-version = "1.83"
+rust-version = "1.92"
 
 [workspace.dependencies]
 anyhow = "1"
@@ -24,6 +25,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 serde_json = "1"
 dirs = "6"
 toml = "0.8"
-zbus = "5"
+zbus = { version = "=6.6.0", default-features = false, features = ["default-rt", "proxy"] }
 roam-core = { path = "crates/roam-core" }
 roam-networkmanager = { path = "crates/roam-networkmanager" }

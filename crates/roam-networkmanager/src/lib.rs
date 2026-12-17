@@ -1,10 +1,22 @@
 //! Direct NetworkManager D-Bus integration. No NetworkManager CLI is used.
 
 use anyhow::{anyhow, Context, Result};
+use futures_util::StreamExt;
 use roam_core::{AccessPoint, CurrentConnection, SavedNetwork};
 use std::collections::HashMap;
-use zbus::blocking::{Connection, Proxy};
-use zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{block_on, Connection, OwnedObjectPath, OwnedVariant, Proxy};
+
+// roamd calls this synchronous backend only on blocking workers. zbus 6
+// drives each future with its own runtime, including property subscriptions.
+trait BlockingProperty {
+    fn property<T: serde::de::DeserializeOwned + zbus::Type>(&self, name: &str) -> zbus::Result<T>;
+}
+
+impl BlockingProperty for Proxy<'_> {
+    fn property<T: serde::de::DeserializeOwned + zbus::Type>(&self, name: &str) -> zbus::Result<T> {
+        block_on(self.get_property(name))
+    }
+}
 
 const NM: &str = "org.freedesktop.NetworkManager";
 const ROOT: &str = "/org/freedesktop/NetworkManager";
@@ -64,17 +76,18 @@ pub struct NetworkManager {
 impl NetworkManager {
     pub fn system() -> Result<Self> {
         Ok(Self {
-            connection: Connection::system().context("connect to the system D-Bus")?,
+            connection: block_on(Connection::system()).context("connect to the system D-Bus")?,
         })
     }
 
     fn proxy<'a>(&'a self, path: &'a str, iface: &'a str) -> Result<Proxy<'a>> {
-        Proxy::new(&self.connection, NM, path, iface).context("create NetworkManager D-Bus proxy")
+        block_on(Proxy::new(&self.connection, NM, path, iface))
+            .context("create NetworkManager D-Bus proxy")
     }
 
-    fn settings_map(&self, path: &str) -> Result<HashMap<String, HashMap<String, OwnedValue>>> {
+    fn settings_map(&self, path: &str) -> Result<HashMap<String, HashMap<String, OwnedVariant>>> {
         let p = self.proxy(path, CONNECTION_IFACE)?;
-        let msg = p.call_method("GetSettings", &())?;
+        let msg = block_on(p.call_method("GetSettings", &()))?;
         msg.body()
             .deserialize()
             .context("decode saved NetworkManager profile")
@@ -85,13 +98,13 @@ impl NetworkManager {
 /// changes. The daemon uses this as its primary wake-up source and keeps a
 /// slow timer as a recovery path for missed signals or service restarts.
 pub fn monitor_events(tx: tokio::sync::mpsc::UnboundedSender<()>) -> Result<()> {
-    let connection = Connection::system().context("connect to the system D-Bus for monitoring")?;
-    let proxy =
-        Proxy::new(&connection, NM, ROOT, NM).context("create NetworkManager signal monitor")?;
-    let signals = proxy
-        .receive_all_signals()
+    let connection =
+        block_on(Connection::system()).context("connect to the system D-Bus for monitoring")?;
+    let proxy = block_on(Proxy::new(&connection, NM, ROOT, NM))
+        .context("create NetworkManager signal monitor")?;
+    let mut signals = block_on(proxy.receive_all_signals())
         .context("subscribe to NetworkManager D-Bus signals")?;
-    for _signal in signals {
+    while block_on(signals.next()).is_some() {
         if tx.send(()).is_err() {
             break;
         }
@@ -102,14 +115,13 @@ pub fn monitor_events(tx: tokio::sync::mpsc::UnboundedSender<()>) -> Result<()> 
 impl WifiBackend for NetworkManager {
     fn wifi_devices(&self) -> Result<Vec<WifiDevice>> {
         let p = self.proxy(ROOT, NM)?;
-        let paths: Vec<OwnedObjectPath> = p
-            .call("GetDevices", &())
-            .context("list NetworkManager devices")?;
+        let paths: Vec<OwnedObjectPath> =
+            block_on(p.call("GetDevices", &())).context("list NetworkManager devices")?;
         let mut devices = Vec::new();
         for path in paths {
             let ty: u32 = {
                 let device = self.proxy(path.as_str(), DEV_IFACE)?;
-                device.get_property("DeviceType")?
+                device.property("DeviceType")?
             };
             if ty == 2 {
                 devices.push(WifiDevice { path });
@@ -118,11 +130,7 @@ impl WifiBackend for NetworkManager {
         devices.sort_by_key(|d| {
             self.proxy(d.path.as_str(), DEV_IFACE)
                 .ok()
-                .and_then(|proxy| {
-                    proxy
-                        .get_property::<OwnedObjectPath>("ActiveConnection")
-                        .ok()
-                })
+                .and_then(|proxy| proxy.property::<OwnedObjectPath>("ActiveConnection").ok())
                 .map(|path| path.as_str() == "/")
                 .unwrap_or(true)
         });
@@ -131,8 +139,7 @@ impl WifiBackend for NetworkManager {
 
     fn saved_networks(&self) -> Result<Vec<ProfileDetails>> {
         let p = self.proxy(SETTINGS, SETTINGS_IFACE)?;
-        let paths: Vec<OwnedObjectPath> = p
-            .call("ListConnections", &())
+        let paths: Vec<OwnedObjectPath> = block_on(p.call("ListConnections", &()))
             .context("list saved NetworkManager profiles")?;
         let mut profiles = Vec::new();
         for path in paths {
@@ -176,18 +183,18 @@ impl WifiBackend for NetworkManager {
     ) -> Result<Vec<ApDetails>> {
         let wifi = self.proxy(device.path.as_str(), WIFI_IFACE)?;
         let paths: Vec<OwnedObjectPath> = wifi
-            .get_property("AccessPoints")
+            .property("AccessPoints")
             .context("read visible access points")?;
         let mut aps = Vec::new();
         let boot = boot_seconds();
         for path in paths {
             let p = self.proxy(path.as_str(), AP_IFACE)?;
-            let ssid: Vec<u8> = p.get_property("Ssid").unwrap_or_default();
-            let bssid: String = p.get_property("HwAddress").unwrap_or_default();
-            let frequency: u32 = p.get_property("Frequency").unwrap_or_default();
-            let strength: u8 = p.get_property("Strength").unwrap_or_default();
-            let flags: u32 = p.get_property("Flags").unwrap_or_default();
-            let last_seen: i32 = p.get_property("LastSeen").unwrap_or(-1);
+            let ssid: Vec<u8> = p.property("Ssid").unwrap_or_default();
+            let bssid: String = p.property("HwAddress").unwrap_or_default();
+            let frequency: u32 = p.property("Frequency").unwrap_or_default();
+            let strength: u8 = p.property("Strength").unwrap_or_default();
+            let flags: u32 = p.property("Flags").unwrap_or_default();
+            let last_seen: i32 = p.property("LastSeen").unwrap_or(-1);
             if bssid.is_empty() {
                 continue;
             }
@@ -234,8 +241,7 @@ impl WifiBackend for NetworkManager {
         profiles: &[ProfileDetails],
     ) -> Result<Option<CurrentConnection>> {
         let dev = self.proxy(device.path.as_str(), DEV_IFACE)?;
-        let active: OwnedObjectPath = match dev.get_property::<OwnedObjectPath>("ActiveConnection")
-        {
+        let active: OwnedObjectPath = match dev.property::<OwnedObjectPath>("ActiveConnection") {
             Ok(p) if p.as_str() != "/" => p,
             _ => return Ok(None),
         };
@@ -243,21 +249,21 @@ impl WifiBackend for NetworkManager {
             active.as_str(),
             "org.freedesktop.NetworkManager.Connection.Active",
         )?;
-        let profile_path: OwnedObjectPath = ac.get_property("Connection")?;
+        let profile_path: OwnedObjectPath = ac.property("Connection")?;
         let profile = profiles.iter().find(|p| p.path == profile_path);
         let Some(profile) = profile else {
             return Ok(None);
         };
         let ap_path: OwnedObjectPath = self
             .proxy(device.path.as_str(), WIFI_IFACE)?
-            .get_property("ActiveAccessPoint")?;
+            .property("ActiveAccessPoint")?;
         if ap_path.as_str() == "/" {
             return Ok(None);
         }
         let ap = self.proxy(ap_path.as_str(), AP_IFACE)?;
-        let bssid: String = ap.get_property("HwAddress")?;
-        let frequency: u32 = ap.get_property("Frequency").unwrap_or_default();
-        let strength: u8 = ap.get_property("Strength").unwrap_or_default();
+        let bssid: String = ap.property("HwAddress")?;
+        let frequency: u32 = ap.property("Frequency").unwrap_or_default();
+        let strength: u8 = ap.property("Strength").unwrap_or_default();
         Ok(Some(CurrentConnection {
             profile_uuid: profile.core.profile_uuid.clone(),
             ssid: profile.core.ssid.clone(),
@@ -268,9 +274,11 @@ impl WifiBackend for NetworkManager {
     }
 
     fn request_scan(&self, device: &WifiDevice) -> Result<()> {
-        self.proxy(device.path.as_str(), WIFI_IFACE)?
-            .call::<_, _, ()>("RequestScan", &(HashMap::<String, OwnedValue>::new(),))
-            .context("request Wi-Fi scan from NetworkManager")
+        block_on(
+            self.proxy(device.path.as_str(), WIFI_IFACE)?
+                .call::<_, _, ()>("RequestScan", &(HashMap::<String, OwnedVariant>::new(),)),
+        )
+        .context("request Wi-Fi scan from NetworkManager")
     }
 
     fn activate(
@@ -282,19 +290,18 @@ impl WifiBackend for NetworkManager {
         let specific = ap
             .map(|ap| ap.path.clone())
             .unwrap_or_else(|| OwnedObjectPath::try_from("/").expect("root D-Bus object path"));
-        self.proxy(ROOT, NM)?
-            .call::<_, _, OwnedObjectPath>(
-                "ActivateConnection",
-                &(&profile.path, &device.path, &specific),
-            )
-            .context("activate selected saved Wi-Fi profile")?;
+        block_on(self.proxy(ROOT, NM)?.call::<_, _, OwnedObjectPath>(
+            "ActivateConnection",
+            &(&profile.path, &device.path, &specific),
+        ))
+        .context("activate selected saved Wi-Fi profile")?;
         Ok(())
     }
 }
 
-fn value<T: TryFrom<OwnedValue>>(value: Option<&OwnedValue>) -> Result<T>
+fn value<T: TryFrom<OwnedVariant>>(value: Option<&OwnedVariant>) -> Result<T>
 where
-    <T as TryFrom<OwnedValue>>::Error: std::fmt::Display,
+    <T as TryFrom<OwnedVariant>>::Error: std::fmt::Display,
 {
     let v = value.ok_or_else(|| anyhow!("required profile property is missing"))?;
     T::try_from(v.clone()).map_err(|e| anyhow!("invalid saved profile property: {e}"))
