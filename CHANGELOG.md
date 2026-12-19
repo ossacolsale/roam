@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.2.0-rc.2 - 2026-12-19
+
+- Improve Android roaming under power saving with an optional foreground Wi-Fi panel, reserved scans for weak connections and fresh stability checks after a large change in candidate signal.
+- Fix empty Android profile lists on devices exposing separate WPA2/WPA3 and Open/OWE rows for a single saved network. Keep conflicting profiles excluded, improve start validation, and distinguish the development app.
+- Give Android roaming a bounded scan burst during degradation and candidate validation, show scan freshness and disabled selected profiles, and tolerate brief system-managed disconnections.
+- Calibrate Android signal quality from the handset test and shorten High-mode scan intervals within the system quota.
+
+## 0.2.0-rc.1 - 2026-12-17
+
 - Prepare 0.2.0-rc.1 with an experimental arm64 Android app, a shared Rust roaming policy and timestamp-aware scan history.
 - Build and verify Android on pull requests and require a signed, checked APK alongside the Linux assets for new releases. Preserve Linux-only retries for v0.1.0 and v0.1.1.
 - Pin checkout and artifact actions, migrate NetworkManager to zbus 6, update Rust dependencies flagged by RustSec and test the daemon on a private D-Bus.

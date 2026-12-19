@@ -1,4 +1,6 @@
 <resources>
     <string name="mode">Chiedi conferma (spento = automatica)</string>
+    <string name="wifi_panel">Con segnale debole, apri il pannello Wi-Fi per cercare reti (solo con Roam in primo piano, fino a 35 s)</string>
+    <string name="panel_unavailable">Pannello Wi-Fi non disponibile. Continuo con le scansioni ordinarie.</string>
     <string name="profile">%1$s · %2$s</string>
 </resources>

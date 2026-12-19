@@ -61,14 +61,14 @@ the extracted directory to install or update it.
 
 ## Releases
 
-The next proposed prerelease is **v0.2.0-rc.1**. Configure
+The next proposed prerelease is **v0.2.0-rc.2**. Configure
 [Android release signing](android/README.md#release-signing) before tagging.
 Update the workspace version, lockfile and package metadata together. After
 review and authorization, commit the changes and push the matching immutable tag.
 
 ```sh
-git tag -a v0.2.0-rc.1 -m "Roam v0.2.0-rc.1"
-git push origin v0.2.0-rc.1
+git tag -a v0.2.0-rc.2 -m "Roam v0.2.0-rc.2"
+git push origin v0.2.0-rc.2
 ```
 
 A tag push starts **Release**. To retry, choose **Actions → Release → Run

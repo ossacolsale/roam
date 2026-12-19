@@ -414,8 +414,16 @@ impl Engine {
             }
             self.observe(&k, signal, observed);
             let track = &self.tracks[&k];
-            if track.unstable()
-                || track.consecutive < policy.confirmations
+            if track.unstable() {
+                // Sparse scans can otherwise keep an old weak reading for many minutes.
+                // Start a new stability window at this sample, still requiring fresh confirmations.
+                if timestamped {
+                    self.tracks.remove(&k);
+                    self.observe(&k, signal, observed);
+                }
+                continue;
+            }
+            if track.consecutive < policy.confirmations
                 || observed.saturating_sub(track.first_seen) < policy.candidate_stable_secs
             {
                 continue;

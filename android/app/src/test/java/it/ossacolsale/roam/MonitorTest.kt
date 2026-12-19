@@ -15,6 +15,7 @@ class MonitorTest {
         var sample = Sample(2, 20, -66, time * 1000)
         var result = true
         var calls = 0
+        val scanRequests = mutableListOf<Long>()
         var reads = 0
         var beforeRead: (Int) -> Unit = {}
         override fun frame(): Frame {
@@ -22,7 +23,10 @@ class MonitorTest {
             return Frame(time, link, listOf(sample, sample, Sample(3, 30, -30, time * 1000),
                 Sample(1, 11, -25, time * 1000)))
         }
-        override fun scan() = true
+        override fun scan(): Boolean {
+            scanRequests += time
+            return true
+        }
         override fun enable(id: Int): Boolean {
             assertEquals(2, id)
             calls++
@@ -34,9 +38,9 @@ class MonitorTest {
         }
     }
 
-    private fun withEngine(confirm: Boolean = false, test: (Fake, Monitor) -> Unit) {
+    private fun withEngine(confirm: Boolean = false, level: Int = 1, test: (Fake, Monitor) -> Unit) {
         val wifi = Fake()
-        val monitor = Monitor(wifi, selected, confirm, 1) { 123 }
+        val monitor = Monitor(wifi, selected, confirm, level) { 123 }
         try { test(wifi, monitor) } finally { monitor.close(wifi.time) }
     }
 
@@ -47,6 +51,32 @@ class MonitorTest {
         assertTrue(Security.PSK.compatible("[WPA2-PSK-CCMP][ESS]"))
         assertFalse(Security.OPEN.compatible("[WPA2-PSK-CCMP][ESS]"))
         assertFalse(Security.SAE.compatible("[WPA2-PSK-CCMP][ESS]"))
+    }
+
+    @Test fun mergeTransitionRowsOfTheSameSavedProfile() {
+        val protected = one.copy(security = Security.PSK_SAE)
+        val open = two.copy(security = Security.OPEN_OWE)
+        val rows = listOf(one, one.copy(security = Security.SAE),
+            two.copy(security = Security.OPEN), two.copy(security = Security.OWE))
+        assertEquals(listOf(protected, open), uniqueProfiles(rows))
+        assertEquals(listOf(protected, open), uniqueProfiles(rows + protected))
+        assertTrue(protected.matches("one", 10, "[WPA2-PSK-CCMP][ESS]", emptySet()))
+        assertTrue(protected.matches("one", 10, "[RSN-SAE-CCMP][ESS]", emptySet()))
+        assertFalse(protected.matches("one", 10, "[ESS]", emptySet()))
+        assertTrue(open.matches("two", 20, "[ESS]", emptySet()))
+        assertTrue(open.matches("two", 20, "[RSN-OWE-CCMP][ESS]", emptySet()))
+        assertFalse(open.matches("two", 20, "[WEP][ESS]", emptySet()))
+    }
+
+    @Test fun transitionRowsDoNotHideConflictingProfiles() {
+        assertTrue(uniqueProfiles(listOf(one, one.copy(security = Security.OPEN))).isEmpty())
+        assertTrue(uniqueProfiles(listOf(one, one.copy(security = Security.SAE, name = "other"))).isEmpty())
+        assertTrue(uniqueProfiles(listOf(one, one.copy(security = Security.SAE, pin = 10))).isEmpty())
+        assertTrue(uniqueProfiles(listOf(one, one.copy(security = Security.UNSUPPORTED))).isEmpty())
+        assertTrue(uniqueProfiles(listOf(one, one.copy(security = Security.SAE),
+            one.copy(id = 3, security = Security.SAE))).isEmpty())
+        assertTrue(uniqueProfiles(listOf(one, one.copy(id = 3),
+            one.copy(id = 3, security = Security.OPEN))).isEmpty())
     }
 
     @Test fun excludeDisabledPinnedAndIncompatibleRows() {
@@ -70,6 +100,123 @@ class MonitorTest {
             monitor.tick()
         }
         assertEquals(0, wifi.calls)
+    }
+
+    @Test fun approachingNetworkNeedsTwoFreshStrongScansAfterWeakReading() = withEngine(true, 2) { wifi, monitor ->
+        wifi.link = connected(1).copy(dbm = -79)
+        wifi.sample = wifi.sample.copy(dbm = -92)
+        monitor.tick()
+        wifi.advance(15)
+        wifi.sample = wifi.sample.copy(dbm = -52)
+        assertNull(monitor.tick().prompt)
+        wifi.time += 9000
+        assertNull(monitor.tick().prompt)
+        wifi.advance(1)
+        wifi.sample = wifi.sample.copy(dbm = -50)
+        val prompt = checkNotNull(monitor.tick().prompt)
+        assertEquals(2, prompt.target.id)
+        assertEquals(0, wifi.calls)
+        monitor.tick(prompt.token, true)
+        assertEquals(1, wifi.calls)
+    }
+
+    @Test fun scanBurstsRespectAndroidQuota() = withEngine { wifi, monitor ->
+        wifi.sample = wifi.sample.copy(micros = 1)
+        repeat(27) {
+            monitor.tick()
+            wifi.time += 5000
+        }
+        assertEquals(listOf(100_000L, 115_000L, 130_000L, 145_000L, 220_000L), wifi.scanRequests)
+        assertEquals(0, wifi.calls)
+    }
+
+    @Test fun earlyFluctuationsLeaveTwoScansForTheWeakLink() = withEngine(level = 2) { wifi, monitor ->
+        wifi.sample = wifi.sample.copy(micros = 1)
+        for (dbm in listOf(-59, -44, -58, -54, -67, -65, -71)) {
+            wifi.link = connected(1).copy(dbm = dbm)
+            assertFalse(monitor.tick().needsPanel)
+            wifi.time += 5000
+        }
+        assertEquals(2, wifi.scanRequests.size)
+        wifi.link = connected(1).copy(dbm = -83)
+        assertTrue(monitor.tick().needsPanel)
+        wifi.time += 10_000
+        monitor.tick()
+        assertEquals(listOf(135_000L, 145_000L), wifi.scanRequests.takeLast(2))
+    }
+
+    @Test fun wifiPanelUsesPassiveScansAndSwitchesWithoutAPrompt() = withEngine(level = 2) { wifi, monitor ->
+        wifi.link = connected(1).copy(dbm = -79)
+        wifi.sample = wifi.sample.copy(micros = 1)
+        assertTrue(monitor.tick().needsPanel)
+        wifi.advance(5)
+        wifi.sample = wifi.sample.copy(dbm = -51)
+        monitor.tick(panelOpen = true)
+        wifi.time += 9000
+        assertNull(monitor.tick(panelOpen = true).candidate)
+        assertEquals(0, wifi.calls)
+        wifi.advance(1)
+        val result = monitor.tick(panelOpen = true)
+        assertFalse(result.needsPanel)
+        assertNull(result.prompt)
+        assertEquals(1, wifi.calls)
+        assertEquals(listOf(100_000L), wifi.scanRequests)
+    }
+
+    @Test fun readyCandidateGetsRefreshedBeforeCachedScanExpires() = withEngine { wifi, monitor ->
+        wifi.link = connected(1).copy(dbm = -73)
+        wifi.sample = wifi.sample.copy(dbm = -52)
+        monitor.tick()
+        wifi.advance(15)
+        assertEquals(State.READY.message, monitor.tick().message)
+        wifi.time += 15_000
+        assertEquals(State.READY.message, monitor.tick().message)
+        assertEquals(listOf(wifi.time), wifi.scanRequests)
+        assertEquals(0, wifi.calls)
+    }
+
+    @Test fun highResponsivenessScansEarlierWithoutExceedingQuota() = withEngine(level = 2) { wifi, monitor ->
+        wifi.link = connected(1).copy(dbm = -74)
+        wifi.sample = wifi.sample.copy(micros = 1)
+        repeat(27) {
+            monitor.tick()
+            wifi.time += 5000
+        }
+        assertEquals(listOf(100_000L, 110_000L, 120_000L, 130_000L, 220_000L, 230_000L), wifi.scanRequests)
+        assertEquals(0, wifi.calls)
+    }
+
+    @Test fun transientDisconnectionWaitsForAndroidAndResumesOnSelectedNetwork() = withEngine { wifi, monitor ->
+        monitor.tick()
+        wifi.advance(5)
+        wifi.link = Link(-1, null, 0, -127, false, false)
+        assertEquals("Connessione interrotta, attendo Android", monitor.tick().message)
+        wifi.advance(10)
+        wifi.link = connected(2).copy(dbm = -55)
+        assertEquals("Connessione ristabilita, monitoraggio ripreso", monitor.tick().message)
+        wifi.advance(5)
+        monitor.tick()
+        assertEquals(0, wifi.calls)
+    }
+
+    @Test fun disconnectionStillStopsAfterTimeoutOrUnselectedNetwork() {
+        withEngine { wifi, monitor ->
+            monitor.tick()
+            wifi.advance(5)
+            wifi.link = Link(-1, null, 0, -127, false, false)
+            monitor.tick()
+            wifi.advance(25)
+            assertThrows(Blocked::class.java) { monitor.tick() }
+        }
+        withEngine { wifi, monitor ->
+            monitor.tick()
+            wifi.advance(5)
+            wifi.link = Link(-1, null, 0, -127, false, false)
+            monitor.tick()
+            wifi.advance(5)
+            wifi.link = connected(3)
+            assertThrows(Blocked::class.java) { monitor.tick() }
+        }
     }
 
     @Test fun revalidateAndRejectExpiredConfirmation() = withEngine(true) { wifi, monitor ->

@@ -1,6 +1,6 @@
 # Development package definition. This PKGBUILD has not been submitted to AUR.
 pkgname=roam-git
-pkgver=0.2.0rc.1.r0.g0000000
+pkgver=0.2.0rc.2.r0.g0000000
 pkgrel=1
 pkgdesc='Local Linux Wi-Fi roaming assistant for selected NetworkManager profiles'
 arch=('x86_64' 'aarch64')
@@ -16,7 +16,7 @@ sha256sums=('SKIP')
 
 pkgver() {
   cd "$srcdir/roam"
-  printf '0.2.0rc.1.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+  printf '0.2.0rc.2.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
 build() {

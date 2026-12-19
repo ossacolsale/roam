@@ -18,7 +18,7 @@ thread_local! {
 fn quality(dbm: i64) -> Option<f32> {
     (-126..=-1)
         .contains(&dbm)
-        .then(|| ((dbm + 100) * 2).clamp(0, 100) as f32)
+        .then(|| ((dbm + 96) * 2).clamp(0, 100) as f32)
 }
 
 fn profile(id: i64) -> Option<String> {
@@ -153,8 +153,10 @@ mod tests {
     fn monotonic_signal_and_invalid_samples() {
         assert_eq!(quality(-127), None);
         assert_eq!(quality(0), None);
-        assert_eq!(quality(-82), Some(36.));
-        assert_eq!(quality(-66), Some(68.));
+        assert_eq!(quality(-82), Some(28.));
+        assert_eq!(quality(-66), Some(60.));
+        assert_eq!(quality(-75), Some(42.));
+        assert_eq!(quality(-78), Some(36.));
         for n in -126..-1 {
             assert!(quality(n) <= quality(n + 1));
         }

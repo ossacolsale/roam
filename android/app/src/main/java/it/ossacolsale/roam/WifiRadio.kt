@@ -46,6 +46,8 @@ private fun String?.ap(): Long {
 }
 
 private fun WifiConfiguration.security(): Security = when {
+    allowedKeyManagement[KeyMgmt.WPA_PSK] && allowedKeyManagement[KeyMgmt.SAE] -> Security.PSK_SAE
+    allowedKeyManagement[KeyMgmt.NONE] && allowedKeyManagement[KeyMgmt.OWE] -> Security.OPEN_OWE
     allowedKeyManagement[KeyMgmt.WPA_PSK] -> Security.PSK
     allowedKeyManagement[KeyMgmt.SAE] -> Security.SAE
     allowedKeyManagement[KeyMgmt.WPA_EAP] || allowedKeyManagement[KeyMgmt.IEEE8021X] -> Security.ENTERPRISE
@@ -62,6 +64,8 @@ internal fun Security.compatible(flags: String): Boolean {
         Security.ENTERPRISE -> "EAP" in flags
         Security.OWE -> "OWE" in flags
         Security.OPEN -> flags == "[ESS]"
+        Security.PSK_SAE -> Security.PSK.compatible(flags) || Security.SAE.compatible(flags)
+        Security.OPEN_OWE -> Security.OPEN.compatible(flags) || Security.OWE.compatible(flags)
         Security.UNSUPPORTED -> false
     }
 }
@@ -82,7 +86,8 @@ internal class WifiRadio(private val context: Context, private val stopped: () -
         val location = if (Build.VERSION.SDK_INT >= 28)
             context.getSystemService(LocationManager::class.java).isLocationEnabled
         else Settings.Secure.getInt(context.contentResolver, "location_mode", 0) != 0
-        if (!location || !wifi.isWifiEnabled) throw Blocked("Attiva Wi-Fi e localizzazione, poi aggiorna.")
+        if (!wifi.isWifiEnabled) throw Blocked("Attiva il Wi-Fi, poi aggiorna.")
+        if (!location) throw Blocked("Attiva la localizzazione del dispositivo, poi aggiorna.")
         val notifications = context.getSystemService(NotificationManager::class.java)
         if (!notifications.areNotificationsEnabled() ||
             notifications.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE)
@@ -157,7 +162,9 @@ internal class WifiRadio(private val context: Context, private val stopped: () -
             Sample(profile.id, ap, scan.level, scan.timestamp)
         }
         val link = connection()
-        return Frame(SystemClock.elapsedRealtime(), link, scans)
+        val now = SystemClock.elapsedRealtime()
+        val latest = results.map { it.timestamp }.filter { it in 1..now * 1000 }.maxOrNull()
+        return Frame(now, link, scans, latest, selected.keys.count { it in disabled })
     }
 
     override fun scan() = try {

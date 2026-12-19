@@ -9,7 +9,7 @@ same-SSID roaming, login startup, XDG storage and IPC apply only on Linux.
 
 Use Android 8 (API 26) or later with two saved, accessible networks with
 different names. Install only an APK whose origin and SHA-256 you trust.
-The development app uses `it.ossacolsale.roam.dev`. Releases use
+The development app is labelled **Roam (dev)** and uses `it.ossacolsale.roam.dev`. Releases use
 `it.ossacolsale.roam`. Neither replaces Roam Test. Development keys vary
 between machines. Uninstall a previous development copy if its signer
 differs. This erases its selections.
@@ -19,6 +19,8 @@ differs. This erases its selections.
    this target. After denial use app settings. Tap **Aggiorna reti e permessi**.
 2. Select the connected profile and at least one other. None is preselected.
    Choose Automatic or Confirm and Low, Medium (default) or High responsiveness.
+   On Android 10+ you can allow Roam to open the system Wi-Fi panel during
+   a weak connection. For hands-free switching leave **Chiedi conferma** off.
    Tap **Avvia monitoraggio**. Stop before editing selections or changing
    networks manually.
 3. In Confirm mode use **Cambia** or **Ignora** in the app or notification.
@@ -26,8 +28,9 @@ differs. This erases its selections.
    Use **Stop** in either place. A request already handed to Android can still
    complete. Check the active network after any interruption.
 4. **Copia report anonimo** copies at most 50 recent status changes from
-   memory. The report includes dBm, screen and power state, association and
-   IPv4 presence. It excludes names, network IDs, addresses and keys.
+   memory. The report includes dBm, scan freshness, counts of detected and
+   disabled selected profiles, screen and power state, association and IPv4
+   presence. It excludes names, network IDs, addresses and keys.
 
 ### Samsung acceptance check
 
@@ -47,6 +50,12 @@ foreground switches in 6, 4 and 6 seconds. Only the simulated actuator test
 replays this sequence. It is not evidence that automatic roaming, background
 scanning or a particular access point works on that handset.
 
+In a separate foreground test on that model with power saving, Automatic,
+High and the Wi-Fi panel enabled, the system performed four high-accuracy
+scans. Roam requested the switch and confirmed association in 4 seconds.
+About 40 seconds elapsed from the initial weak reading to the new connection.
+This measurement covers one walk with the screen on.
+
 ## Limits and privacy
 
 * The APK deliberately targets API 28 to retain the compatibility behavior of
@@ -57,8 +66,11 @@ scanning or a particular access point works on that handset.
   hide profiles, throttle scans or block installation and switching.
   Keep system protections enabled. Compatibility can disappear.
 * Only user-selected profiles with unambiguous names and compatible security
-  are eligible. Identical session rows collapse by ID. Conflicting IDs and
-  ambiguous profiles are excluded. Unquoted or hidden names, legacy WEP scans
+  are eligible. Identical session rows and WPA2/WPA3 or Open/OWE transition
+  rows with the same ID, name and BSSID constraint collapse into one profile.
+  Conflicting IDs and overlapping security variants across profiles with the
+  same name are excluded. A changed security identity requires reselection.
+  Unquoted or hidden names, legacy WEP scans
   and unsupported security types cannot be matched reliably. The system picks
   the actual BSSID. Same-name APs of the current network never compete.
   Selection is stored as HMAC-SHA256 of security and name with a local
@@ -67,21 +79,46 @@ scanning or a particular access point works on that handset.
   saved networks. Backup and Internet access are disabled.
 * The service reads passive [Wi-Fi scan results](https://developer.android.com/develop/connectivity/wifi/wifi-scan)
   and the current connection every five seconds and reacts to scan broadcasts.
-  During degradation or search it requests a scan at most once per 30 seconds
-  when recent results are missing. Android can delay or deny requests.
+  During degradation, search or candidate validation it requests scans when
+  recent alternative observations are missing, with at least 15 seconds between
+  requests (10 seconds in High mode) and at most four requests per session
+  in a rolling two-minute window. Two requests are reserved for a weak link
+  (−72 dBm or below). Android can delay or deny requests, particularly in the
+  background or under power saving. Scan freshness and disabled selected
+  profiles are shown in the app.
   Scan timestamps use microseconds since boot, converted to seconds for the
   core. Future results and results older than 30 seconds are ignored.
   Repeated cached observations cannot advance candidate stability.
-  For RSSI from −126 through −1 dBm, quality is `clamp(2 × (dBm + 100), 0, 100)`.
-  This approximation needs field calibration.
+  When a candidate's signal varies too widely, the latest sample starts a
+  new stability window. Medium and High need two distinct observations, Low
+  needs three. Final validation still reads the current scan results.
+  For RSSI from −126 through −1 dBm, quality is `clamp(2 × (dBm + 96), 0, 100)`.
+  The field-adjusted Medium and High modes consider a sustained signal of
+  approximately −75 and −72 dBm respectively degraded. The engine still
+  requires fresh, stable candidate observations before switching.
+  In a Samsung Android 16 field test, public app scan requests used low-latency
+  scanning and sometimes missed a nearby stronger network which a privileged
+  system scan detected. The optional [Wi-Fi panel](https://developer.android.com/reference/android/provider/Settings.Panel#ACTION_WIFI)
+  let Android perform additional high-accuracy scans on this phone with power
+  saving on. Scan type and timing depend on the device.
+* With the panel option enabled and Roam focused, a degrading or searching
+  connection at −72 dBm or below can open the visible system panel once every
+  two minutes. Roam listens for results and pauses its own scan requests while
+  the panel is open. It requests dismissal on switch, confirmation prompt,
+  service stop or after 35 seconds. You can dismiss it earlier. Leave the
+  network selection to Roam. In the background or with the screen locked the
+  service relies on ordinary scans.
 * Roam takes no wake lock. Doze and vendor power saving can pause or stop
   monitoring. Gaps over one minute stop the session. A switch uses
   `enableNetwork(id, true)` after a second eligibility check, without an
   initial disconnect. Android can remember that preference. Association needs
   three consecutive completed readings of the expected ID about one second
   apart within 25 seconds. IPv4 presence is separate. Internet reachability
-  is never tested. Failure or an unexpected connection stops the session
-  without forced retries or rollback.
+  is never tested. Outside an activation, a transient loss after a valid
+  association allows up to 25 seconds for Android to reconnect on its own.
+  Monitoring resumes with a fresh policy and cooldown if a selected profile
+  reconnects. A longer loss, activation failure or an unexpected connection
+  stops the session without forced retries or rollback.
 
 ## Build and validation
 

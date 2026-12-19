@@ -21,11 +21,15 @@ android {
         targetSdk 28
         versionName workspaceVersion[0]
         versionCode workspaceVersion[1].toInteger()
+        resValue 'string', 'app_name', 'Roam'
         ndk { abiFilters 'arm64-v8a' }
     }
 
     buildTypes {
-        debug { applicationIdSuffix '.dev' }
+        debug {
+            applicationIdSuffix '.dev'
+            resValue 'string', 'app_name', 'Roam (dev)'
+        }
     }
     sourceSets.main.jniLibs.srcDir layout.buildDirectory.dir('native')
     packaging.jniLibs.useLegacyPackaging = false

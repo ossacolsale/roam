@@ -1,6 +1,6 @@
 Name:           roam
-%global upstream_version 0.2.0-rc.1
-Version:        0.2.0~rc.1
+%global upstream_version 0.2.0-rc.2
+Version:        0.2.0~rc.2
 Release:        1%{?dist}
 Summary:        Local Wi-Fi roaming assistant
 License:        MIT

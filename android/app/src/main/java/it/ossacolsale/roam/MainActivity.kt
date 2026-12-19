@@ -4,13 +4,27 @@ import android.Manifest.permission.*
 import android.app.Activity
 import android.content.*
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
 import android.view.View
 import android.view.WindowManager
 import android.widget.*
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
+    private companion object {
+        const val WIFI_PANEL = 2
+        const val PANEL_DURATION_MS = 35_000L
+        var lastPanelAt = -120_000L
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val panelTimeout = Runnable { closePanel() }
+    private val listener: (Screen) -> Unit = ::render
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var status: TextView
     private lateinit var options: LinearLayout
@@ -44,7 +58,7 @@ class MainActivity : Activity() {
             setOnClickListener { action() }
             parent.addView(this, -1, -2)
         }
-        label(root, "Roam · ${packageManager.getPackageInfo(packageName, 0).versionName}", 23f)
+        label(root, "${getString(R.string.app_name)} · ${packageManager.getPackageInfo(packageName, 0).versionName}", 23f)
         status = label(root, "", 17f)
         yes = button(root, "Cambia rete") { respond("yes") }
         no = button(root, "Ignora") { respond("no") }
@@ -72,6 +86,13 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, value -> prefs.edit().putBoolean("confirm", value).apply() }
         }
         options.addView(confirm)
+        if (Build.VERSION.SDK_INT >= 29 && Intent(Settings.Panel.ACTION_WIFI).resolveActivity(packageManager) != null) {
+            options.addView(Switch(this).apply {
+                setText(R.string.wifi_panel)
+                isChecked = prefs.getBoolean("wifiPanel", false)
+                setOnCheckedChangeListener { _, value -> prefs.edit().putBoolean("wifiPanel", value).apply() }
+            })
+        }
         label(options, "Reattività", 16f)
         options.addView(Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
@@ -106,21 +127,67 @@ class MainActivity : Activity() {
         start.visibility = if (screen.running) View.GONE else View.VISIBLE
         options.visibility = start.visibility
         start.isEnabled = ready
+        if (!screen.running || screen.switching || screen.token != null) closePanel()
+        else if (screen.needsPanel && hasWindowFocus()) openPanel()
+    }
+
+    private fun openPanel() {
+        if (Build.VERSION.SDK_INT < 29 || Display.panelOpen || !prefs.getBoolean("wifiPanel", false)) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPanelAt < 120_000) return
+        lastPanelAt = now
+        try {
+            startActivityForResult(Intent(Settings.Panel.ACTION_WIFI), WIFI_PANEL)
+            Display.panelOpen = true
+            schedulePanelTimeout()
+        } catch (_: ActivityNotFoundException) {
+            status.text = getString(R.string.panel_unavailable)
+        } catch (_: SecurityException) {
+            status.text = getString(R.string.panel_unavailable)
+        }
+    }
+
+    private fun schedulePanelTimeout() {
+        main.removeCallbacks(panelTimeout)
+        main.postDelayed(panelTimeout, lastPanelAt + PANEL_DURATION_MS - SystemClock.elapsedRealtime())
+    }
+
+    private fun closePanel() {
+        if (!Display.panelOpen) return
+        Display.panelOpen = false
+        main.removeCallbacks(panelTimeout)
+        finishActivity(WIFI_PANEL)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == WIFI_PANEL) {
+            Display.panelOpen = false
+            main.removeCallbacks(panelTimeout)
+        }
     }
 
     override fun onStart() {
         super.onStart()
-        Display.listener = ::render
+        Display.listener = listener
+        if (Display.panelOpen) schedulePanelTimeout()
         render(Display.screen)
         if (!Display.screen.running) refresh()
     }
 
     override fun onStop() {
-        Display.listener = null
+        // Some devices show a full-screen panel. Keep receiving the switch outcome.
+        if (!Display.panelOpen && Display.listener === listener) Display.listener = null
         super.onStop()
     }
 
     override fun onDestroy() {
+        main.removeCallbacks(panelTimeout)
+        if (Display.listener === listener) {
+            // Android transfers the pending activity result to the replacement instance.
+            if (!isChangingConfigurations) closePanel()
+            Display.listener = null
+        }
         worker.shutdownNow()
         super.onDestroy()
     }
@@ -143,17 +210,27 @@ class MainActivity : Activity() {
                     if (isDestroyed || Display.screen.running) return@runOnUiThread
                     profiles.removeAllViews()
                     val chosen = prefs.getStringSet("selected", emptySet()).orEmpty().toMutableSet()
+                    val current = options.values.find { it.id == link.id && it.name == link.name }
+                    val connected = current != null && link.complete && link.ap > 0
                     fun readyToStart() {
-                        ready = chosen.size >= 2 && options.any { it.key in chosen && it.value.id == link.id }
+                        val selected = options.filterKeys { it in chosen }.values
+                        ready = connected && selected.size >= 2 && selected.any { it == current } &&
+                            selected.map { it.name }.distinct().size == selected.size
                         start.isEnabled = ready
                     }
-                    val current = options.values.find { it.id == link.id }
-                    status.text = if (current == null || !link.complete || current.name != link.name)
-                        "Connettiti a un profilo univoco e aggiorna. Reti ambigue o non supportate escluse."
-                    else "Attuale  ${current.name} · ${link.dbm} dBm\n${options.size} profili univoci"
+                    status.text = when {
+                        options.isEmpty() -> "Nessun profilo univoco disponibile. Reti ambigue o non supportate escluse."
+                        !connected -> "Connettiti a un profilo univoco e aggiorna. Reti ambigue o non supportate escluse."
+                        else -> "Attuale  ${current?.name} · ${link.dbm} dBm\n${options.size} profili univoci"
+                    }
                     options.entries.sortedBy { it.value.id != link.id }.forEach { (key, p) ->
                         profiles.addView(CheckBox(this).apply {
-                            text = getString(R.string.profile, p.name, p.security.name)
+                            val security = when (p.security) {
+                                Security.PSK_SAE -> "WPA2/WPA3"
+                                Security.OPEN_OWE -> "Open/OWE"
+                                else -> p.security.name
+                            }
+                            text = getString(R.string.profile, p.name, security)
                             isChecked = key in chosen
                             isSaveEnabled = false
                             setOnCheckedChangeListener { _, checked ->

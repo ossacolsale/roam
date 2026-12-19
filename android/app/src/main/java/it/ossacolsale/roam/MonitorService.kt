@@ -22,10 +22,14 @@ internal fun Throwable.explanation() = when (this) {
     else -> "Servizio non disponibile. Verifica permessi e compatibilità, poi riprova."
 }
 
-internal data class Screen(val running: Boolean, val text: String, val token: Long? = null)
+internal data class Screen(
+    val running: Boolean, val text: String, val token: Long? = null,
+    val needsPanel: Boolean = false, val switching: Boolean = false
+)
 
-// Only accessed on the main looper. No history survives process death.
+// Only the panel visibility flag is also read by the service worker.
 internal object Display {
+    @Volatile var panelOpen = false
     var listener: ((Screen) -> Unit)? = null
     var screen = Screen(false, "Seleziona le reti e avvia il monitoraggio.")
     val report = ArrayDeque<String>()
@@ -105,16 +109,16 @@ class MonitorService : Service() {
         worker.removeCallbacks(timer)
         try {
             val engine = monitor ?: startMonitor().also { monitor = it }
-            val status = engine.tick(token, accept)
+            val status = engine.tick(token, accept, Display.panelOpen)
             val link = status.link
             val signal = if (link.dbm in -126..-1) "${link.dbm} dBm" else "—"
             val ip = if (link.ipv4) "IPv4 presente" else "IPv4 non rilevato"
             val power = getSystemService(PowerManager::class.java)
             val mode = if (power.isPowerSaveMode) " · risparmio energetico" else ""
             val candidate = status.candidate?.let { "${profiles[it.id]?.name} · ${it.dbm} dBm" } ?: "—"
-            val text = "${status.message}\nAttuale  ${link.name ?: "—"} · $signal\nCandidata  $candidate\n$ip · Internet non verificato$mode"
-            val diagnostic = "${status.message} · $signal → ${status.candidate?.dbm ?: "—"} · $ip · schermo=${power.isInteractive}$mode"
-            val next = Screen(true, text, status.prompt?.token)
+            val text = "${status.message}\nAttuale  ${link.name ?: "—"} · $signal\nCandidata  $candidate\n${status.scanInfo}\n$ip · Internet non verificato$mode"
+            val diagnostic = "${status.message} · $signal → ${status.candidate?.dbm ?: "—"} · ${status.scanInfo} · $ip · schermo=${power.isInteractive}$mode"
+            val next = Screen(true, text, status.prompt?.token, status.needsPanel, engine.activation != null)
             main.post {
                 if (!stopped) {
                     Display.update(next, diagnostic)
