@@ -55,16 +55,21 @@ fn dispatch(session: &mut Option<Engine>, input: &[i64]) -> Option<[i64; 3]> {
         [2, time, id, ap, rssi, scans @ ..] if scans.len() % 4 == 0 => {
             let engine = session.as_mut()?;
             let now = u64::try_from(*time).ok()?;
-            let current = CurrentConnection {
-                profile_uuid: profile(*id)?,
-                ssid: vec![],
-                bssid: ap.to_string(),
-                frequency_mhz: None,
-                signal: Some(quality(*rssi)?),
+            let current = if (*id, *ap, *rssi) == (-1, 0, -127) {
+                None
+            } else {
+                let current = CurrentConnection {
+                    profile_uuid: profile(*id)?,
+                    ssid: vec![],
+                    bssid: ap.to_string(),
+                    frequency_mhz: None,
+                    signal: Some(quality(*rssi)?),
+                };
+                if !engine.config().is_eligible(&current.profile_uuid) {
+                    return None;
+                }
+                Some(current)
             };
-            if !engine.config().is_eligible(&current.profile_uuid) {
-                return None;
-            }
             let mut access_points = Vec::new();
             for row in scans.as_chunks::<4>().0 {
                 if row[0] == *id {
@@ -81,7 +86,7 @@ fn dispatch(session: &mut Option<Engine>, input: &[i64]) -> Option<[i64; 3]> {
             }
             return match engine.evaluate_scans(&Snapshot {
                 now,
-                current: Some(current),
+                current,
                 access_points,
             }) {
                 Decision::Stay {

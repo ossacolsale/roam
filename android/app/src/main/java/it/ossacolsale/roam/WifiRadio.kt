@@ -10,6 +10,7 @@ import android.net.wifi.SupplicantState
 import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiConfiguration.KeyMgmt
 import android.net.wifi.WifiManager
+import android.net.wifi.WifiInfo
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
@@ -80,13 +81,13 @@ internal class WifiRadio(private val context: Context, private val stopped: () -
     // Exclude them from ranking without changing their saved identity.
     private var disabled = emptySet<Int>()
 
-    fun permissions() {
+    fun permissions(requireWifi: Boolean = true) {
         if (context.checkSelfPermission(ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED)
             throw Blocked("Consenti la posizione precisa nelle impostazioni dell’app e aggiorna.")
         val location = if (Build.VERSION.SDK_INT >= 28)
             context.getSystemService(LocationManager::class.java).isLocationEnabled
         else Settings.Secure.getInt(context.contentResolver, "location_mode", 0) != 0
-        if (!wifi.isWifiEnabled) throw Blocked("Attiva il Wi-Fi, poi aggiorna.")
+        if (requireWifi && !wifi.isWifiEnabled) throw Blocked("Attiva il Wi-Fi, poi aggiorna.")
         if (!location) throw Blocked("Attiva la localizzazione del dispositivo, poi aggiorna.")
         val notifications = context.getSystemService(NotificationManager::class.java)
         if (!notifications.areNotificationsEnabled() ||
@@ -95,7 +96,7 @@ internal class WifiRadio(private val context: Context, private val stopped: () -
     }
 
     private fun saved(): List<Profile> {
-        permissions()
+        permissions(requireWifi = false)
         val saved = try {
             wifi.configuredNetworks.orEmpty()
         } catch (_: SecurityException) {
@@ -113,6 +114,7 @@ internal class WifiRadio(private val context: Context, private val stopped: () -
 
     // Only opaque keys are written to preferences. Never match a recycled ID on its own.
     fun choices(): Map<String, Profile> {
+        permissions()
         val mac = identityMac()
         val options = saved().associateBy {
             val data = "${it.security}\u0000${it.name}".toByteArray()
@@ -132,18 +134,33 @@ internal class WifiRadio(private val context: Context, private val stopped: () -
         val keys = context.settings().getStringSet("selected", emptySet()).orEmpty()
         selected = options.filterKeys { it in keys }.values.associateBy { it.id }
         if (selected.size < 2 || selected.values.map { it.name }.distinct().size != selected.size)
-            throw Blocked("Seleziona almeno due reti con nomi diversi, inclusa quella attiva.")
+            throw Blocked("Seleziona almeno due reti con nomi diversi.")
         return selected
     }
 
     fun connection(): Link {
         val info = wifi.connectionInfo ?: throw Blocked("Connessione oscurata. Verifica Wi-Fi e posizione precisa.")
-        return Link(info.networkId, info.ssid.name(), info.bssid.ap(), info.rssi,
-            info.supplicantState == SupplicantState.COMPLETED, info.ipAddress != 0)
+        return link(info)
     }
 
+    private fun link(info: WifiInfo) = Link(info.networkId, info.ssid.name(), info.bssid.ap(), info.rssi,
+        info.supplicantState == SupplicantState.COMPLETED, info.ipAddress != 0)
+
+    fun enabled() = wifi.isWifiEnabled
+
+    private fun wifiOff() = Frame(SystemClock.elapsedRealtime(), Link(-1, null, 0, -127, false, false),
+        emptyList(), wifiEnabled = false)
+
     override fun frame(): Frame {
-        val profiles = saved().associateBy { it.id }
+        permissions(requireWifi = false)
+        if (!enabled()) return wifiOff()
+        val profiles = try {
+            saved().associateBy { it.id }
+        } catch (e: Blocked) {
+            if (!enabled()) return wifiOff()
+            throw e
+        }
+        if (!enabled()) return wifiOff()
         if (selected.any { (id, p) -> profiles[id] != p }) {
             // Do not restore an ambiguous selection if duplicates later disappear.
             check(context.settings().edit().remove("selected").commit())
@@ -161,18 +178,22 @@ internal class WifiRadio(private val context: Context, private val stopped: () -
             } ?: return@mapNotNull null
             Sample(profile.id, ap, scan.level, scan.timestamp)
         }
-        val link = connection()
+        val info = wifi.connectionInfo ?: throw Blocked("Connessione oscurata. Verifica Wi-Fi e posizione precisa.")
+        val link = link(info)
+        val associating = info.supplicantState in setOf(SupplicantState.ASSOCIATING,
+            SupplicantState.ASSOCIATED, SupplicantState.AUTHENTICATING,
+            SupplicantState.FOUR_WAY_HANDSHAKE, SupplicantState.GROUP_HANDSHAKE)
         val now = SystemClock.elapsedRealtime()
         val latest = results.map { it.timestamp }.filter { it in 1..now * 1000 }.maxOrNull()
-        return Frame(now, link, scans, latest, selected.keys.count { it in disabled })
+        return Frame(now, link, scans, latest, selected.keys.count { it in disabled }, enabled(), associating)
     }
 
     override fun scan() = try {
-        !stopped() && wifi.startScan()
+        !stopped() && enabled() && wifi.startScan()
     } catch (e: SecurityException) {
         throw e
     } catch (_: RuntimeException) {
         false // The platform may temporarily refuse an active scan.
     }
-    override fun enable(id: Int) = !stopped() && id in selected && id !in disabled && wifi.enableNetwork(id, true)
+    override fun enable(id: Int) = !stopped() && enabled() && id in selected && id !in disabled && wifi.enableNetwork(id, true)
 }

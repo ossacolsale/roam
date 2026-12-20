@@ -105,7 +105,7 @@ class MainActivity : Activity() {
                 override fun onNothingSelected(parent: AdapterView<*>) = Unit
             }
         })
-        label(options, "Seleziona la rete attiva e almeno un’altra rete con nome diverso. Un cambio può interrompere la connessione. Stop non revoca richieste già inviate.", 15f)
+        label(options, "Seleziona almeno due reti con nomi diversi. Un cambio può interrompere la connessione. Stop non revoca richieste già inviate.", 15f)
         button(options, "Aggiorna reti e permessi") {
             if (checkSelfPermission(ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED)
                 requestPermissions(arrayOf(ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION), 1)
@@ -214,13 +214,13 @@ class MainActivity : Activity() {
                     val connected = current != null && link.complete && link.ap > 0
                     fun readyToStart() {
                         val selected = options.filterKeys { it in chosen }.values
-                        ready = connected && selected.size >= 2 && selected.any { it == current } &&
+                        ready = selected.size >= 2 &&
                             selected.map { it.name }.distinct().size == selected.size
                         start.isEnabled = ready
                     }
                     status.text = when {
                         options.isEmpty() -> "Nessun profilo univoco disponibile. Reti ambigue o non supportate escluse."
-                        !connected -> "Connettiti a un profilo univoco e aggiorna. Reti ambigue o non supportate escluse."
+                        !connected -> "Nessuna rete univoca attiva. Il monitoraggio resterà in attesa delle reti selezionate."
                         else -> "Attuale  ${current?.name} · ${link.dbm} dBm\n${options.size} profili univoci"
                     }
                     options.entries.sortedBy { it.value.id != link.id }.forEach { (key, p) ->

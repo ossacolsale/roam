@@ -26,7 +26,7 @@ internal object Policy {
         send(1, if (confirm) 1 else 0, level.toLong(), *ids.map(Int::toLong).toLongArray())
     }
 
-    fun evaluate(now: Long, link: Link, scans: List<Sample>): Decision {
+    fun evaluate(now: Long, link: Link?, scans: List<Sample>): Decision {
         val rows = LongArray(4 * scans.size)
         scans.forEachIndexed { index, sample ->
             val start = index * 4
@@ -35,7 +35,7 @@ internal object Policy {
             rows[start + 2] = sample.dbm.toLong()
             rows[start + 3] = sample.micros / 1_000_000
         }
-        return send(2, now / 1000, link.id.toLong(), link.ap, link.dbm.toLong(), *rows)
+        return send(2, now / 1000, link?.id?.toLong() ?: -1, link?.ap ?: 0, link?.dbm?.toLong() ?: -127, *rows)
     }
 
     fun confirm(now: Long, yes: Boolean) = send(3, now / 1000, if (yes) 1 else 0)

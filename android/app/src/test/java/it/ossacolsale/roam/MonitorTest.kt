@@ -14,14 +14,18 @@ class MonitorTest {
         var link = connected(1)
         var sample = Sample(2, 20, -66, time * 1000)
         var result = true
+        var wifiEnabled = true
+        var associating = false
+        var outside = false
         var calls = 0
         val scanRequests = mutableListOf<Long>()
         var reads = 0
         var beforeRead: (Int) -> Unit = {}
         override fun frame(): Frame {
             beforeRead(++reads)
-            return Frame(time, link, listOf(sample, sample, Sample(3, 30, -30, time * 1000),
-                Sample(1, 11, -25, time * 1000)))
+            val scans = if (outside) emptyList() else listOf(sample, sample, Sample(3, 30, -30, time * 1000)) +
+                if (link.complete) listOf(Sample(1, 11, -25, time * 1000)) else emptyList()
+            return Frame(time, link, scans, wifiEnabled = wifiEnabled, associating = associating)
         }
         override fun scan(): Boolean {
             scanRequests += time
@@ -186,37 +190,60 @@ class MonitorTest {
         assertEquals(0, wifi.calls)
     }
 
-    @Test fun transientDisconnectionWaitsForAndroidAndResumesOnSelectedNetwork() = withEngine { wifi, monitor ->
+    @Test fun disconnectedWifiActivelyFindsSelectedNetwork() = withEngine(level = 2) { wifi, monitor ->
+        wifi.outside = true
+        wifi.link = connected(1).copy(dbm = -50)
         monitor.tick()
         wifi.advance(5)
         wifi.link = Link(-1, null, 0, -127, false, false)
-        assertEquals("Connessione interrotta, attendo Android", monitor.tick().message)
-        wifi.advance(10)
-        wifi.link = connected(2).copy(dbm = -55)
-        assertEquals("Connessione ristabilita, monitoraggio ripreso", monitor.tick().message)
+        monitor.tick()
+        assertEquals(listOf(wifi.time), wifi.scanRequests)
+        wifi.outside = false
         wifi.advance(5)
         monitor.tick()
-        assertEquals(0, wifi.calls)
+        wifi.advance(10)
+        monitor.tick()
+        assertEquals(1, wifi.calls)
+        wifi.link = connected(2).copy(dbm = -55)
+        repeat(3) { wifi.advance(1); monitor.tick() }
+        assertNull(monitor.activation)
     }
 
-    @Test fun disconnectionStillStopsAfterTimeoutOrUnselectedNetwork() {
-        withEngine { wifi, monitor ->
-            monitor.tick()
-            wifi.advance(5)
-            wifi.link = Link(-1, null, 0, -127, false, false)
-            monitor.tick()
-            wifi.advance(25)
-            assertThrows(Blocked::class.java) { monitor.tick() }
-        }
-        withEngine { wifi, monitor ->
-            monitor.tick()
-            wifi.advance(5)
-            wifi.link = Link(-1, null, 0, -127, false, false)
-            monitor.tick()
-            wifi.advance(5)
-            wifi.link = connected(3)
-            assertThrows(Blocked::class.java) { monitor.tick() }
-        }
+    @Test fun staysIdleOutsideAndResumesAfterLongSystemPause() = withEngine { wifi, monitor ->
+        wifi.outside = true
+        wifi.link = Link(-1, null, 0, -127, false, false)
+        monitor.tick(moving = false)
+        wifi.advance(30)
+        assertTrue(monitor.tick(moving = false).idle)
+        wifi.advance(600)
+        assertTrue(monitor.tick(moving = false).idle)
+        wifi.wifiEnabled = false
+        assertTrue(monitor.tick().idle)
+        wifi.wifiEnabled = true
+        wifi.link = connected(3)
+        assertTrue(monitor.tick().idle)
+        wifi.link = connected(2).copy(dbm = -55)
+        monitor.tick()
+        wifi.advance(30)
+        assertTrue(monitor.tick(moving = false).idle)
+        assertEquals(0, wifi.calls)
+        wifi.link = wifi.link.copy(dbm = -85)
+        wifi.advance(1)
+        assertFalse(monitor.tick(moving = false).idle)
+    }
+
+    @Test fun recoveryRespectsConfirmationAndAnAssociationAlreadyInProgress() = withEngine(true, 2) { wifi, monitor ->
+        wifi.link = Link(-1, null, 0, -127, false, false)
+        wifi.associating = true
+        repeat(3) { monitor.tick(); wifi.advance(10) }
+        assertEquals(0, wifi.calls)
+        wifi.associating = false
+        monitor.tick()
+        wifi.advance(10)
+        val prompt = checkNotNull(monitor.tick().prompt)
+        wifi.beforeRead = { read -> if (read == 7) wifi.associating = true }
+        monitor.tick(prompt.token, true)
+        assertEquals(0, wifi.calls)
     }
 
     @Test fun revalidateAndRejectExpiredConfirmation() = withEngine(true) { wifi, monitor ->
@@ -278,16 +305,19 @@ class MonitorTest {
         monitor.tick()
         wifi.advance(20)
         wifi.beforeRead = { if (it == 3) wifi.link = connected(2) }
-        assertThrows(Blocked::class.java) { monitor.tick() }
+        assertEquals("Condizioni cambiate, nessun cambio", monitor.tick().message)
         assertEquals(0, wifi.calls)
     }
 
-    @Test fun refusalEndsSessionAndReleasesEngine() {
+    @Test fun refusalBacksOffAndReleasesEngine() {
         withEngine { wifi, monitor ->
             monitor.tick()
             wifi.advance(20)
             wifi.result = false
-            assertThrows(Blocked::class.java) { monitor.tick() }
+            assertTrue(monitor.tick().message.contains("rifiutata"))
+            assertEquals(1, wifi.calls)
+            wifi.advance(30)
+            assertTrue(monitor.tick().message.contains("Pausa"))
             assertEquals(1, wifi.calls)
         }
         withEngine { wifi, monitor ->

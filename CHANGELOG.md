@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.2.0-rc.3 - 2026-12-20
+
+- Keep Android monitoring requested until stopped, suspend outside eligible Wi-Fi coverage, recover after system pauses and request service recreation after process death.
+- Use motion and Wi-Fi events to adapt monitoring frequency, and actively recover a lost Wi-Fi association using fresh eligible scans and the existing confirmation policy. Back off failed requests and report monitoring cadence and battery optimization status.
+
 ## 0.2.0-rc.2 - 2026-12-19
 
 - Improve Android roaming under power saving with an optional foreground Wi-Fi panel, reserved scans for weak connections and fresh stability checks after a large change in candidate signal.

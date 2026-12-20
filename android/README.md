@@ -17,12 +17,12 @@ differs. This erases its selections.
 1. Enable Wi-Fi, device location, precise location access and notifications.
    On Android 13+ the system controls the initial notification prompt for
    this target. After denial use app settings. Tap **Aggiorna reti e permessi**.
-2. Select the connected profile and at least one other. None is preselected.
+2. Select at least two profiles with different names. None is preselected.
    Choose Automatic or Confirm and Low, Medium (default) or High responsiveness.
    On Android 10+ you can allow Roam to open the system Wi-Fi panel during
    a weak connection. For hands-free switching leave **Chiedi conferma** off.
-   Tap **Avvia monitoraggio**. Stop before editing selections or changing
-   networks manually.
+   Tap **Avvia monitoraggio**. Stop before editing selections. The service
+   waits when Wi-Fi is off or the current network is outside the selection.
 3. In Confirm mode use **Cambia** or **Ignora** in the app or notification.
    Prompts expire after 30 seconds. A new candidate invalidates the old action.
    Use **Stop** in either place. A request already handed to Android can still
@@ -30,7 +30,8 @@ differs. This erases its selections.
 4. **Copia report anonimo** copies at most 50 recent status changes from
    memory. The report includes dBm, scan freshness, counts of detected and
    disabled selected profiles, screen and power state, association and IPv4
-   presence. It excludes names, network IDs, addresses and keys.
+   presence, monitoring interval and battery optimization exemption. It excludes
+   names, network IDs, addresses and keys.
 
 ### Samsung acceptance check
 
@@ -78,7 +79,14 @@ This measurement covers one walk with the screen on.
   always be distinguished across sessions. Review selections after editing
   saved networks. Backup and Internet access are disabled.
 * The service reads passive [Wi-Fi scan results](https://developer.android.com/develop/connectivity/wifi/wifi-scan)
-  and the current connection every five seconds and reacts to scan broadcasts.
+  and the current connection every five seconds while moving or evaluating a
+  weak connection. It reacts to Wi-Fi state, RSSI and scan broadcasts and
+  significant-motion sensor events when the device supplies the sensor.
+  After a stable strong signal (at least −65 dBm) or no selected networks
+  detected, the polling interval can increase to 30 seconds. Movement triggers
+  a minute of faster monitoring. The sensor estimates movement without GPS
+  or location history. Outside coverage, while stationary, active scans are
+  limited to roughly one per two minutes after the initial search.
   During degradation, search or candidate validation it requests scans when
   recent alternative observations are missing, with at least 15 seconds between
   requests (10 seconds in High mode) and at most four requests per session
@@ -108,17 +116,25 @@ This measurement covers one walk with the screen on.
   service stop or after 35 seconds. You can dismiss it earlier. Leave the
   network selection to Roam. In the background or with the screen locked the
   service relies on ordinary scans.
-* Roam takes no wake lock. Doze and vendor power saving can pause or stop
-  monitoring. Gaps over one minute stop the session. A switch uses
-  `enableNetwork(id, true)` after a second eligibility check, without an
-  initial disconnect. Android can remember that preference. Association needs
-  three consecutive completed readings of the expected ID about one second
-  apart within 25 seconds. IPv4 presence is separate. Internet reachability
-  is never tested. Outside an activation, a transient loss after a valid
-  association allows up to 25 seconds for Android to reconnect on its own.
-  Monitoring resumes with a fresh policy and cooldown if a selected profile
-  reconnects. A longer loss, activation failure or an unexpected connection
-  stops the session without forced retries or rollback.
+* Roam takes no permanent wake lock. Doze and vendor power saving can pause or
+  stop monitoring and limit scans. The user-started foreground service requests
+  recreation after system process death (`START_STICKY`), and a gap over one
+  minute resets stale decision history. Monitoring stays requested while Wi-Fi
+  is off, outside the selected networks, or without a signal. A force-stop,
+  explicit Stop, reboot, invalid selections or missing permissions can end it.
+  On Samsung, check the per-app battery setting and the never-sleeping apps
+  list. Even an exemption does not guarantee timely scanning or service restart.
+* When Wi-Fi is enabled but disconnected, Roam searches selected saved profiles
+  using the same Rust policy with no current connection, requiring fresh stable
+  scans and respecting Confirm mode. An existing Android association is allowed
+  to complete. While connected to an unselected network, Roam waits without
+  initiating a switch. A switch uses `enableNetwork(id, true)` after a second
+  eligibility check, without an initial disconnect. Android can remember that
+  preference. Association needs three consecutive completed readings of the
+  expected ID about one second apart within 25 seconds. IPv4 presence is
+  separate. Internet reachability is never tested. Failed or unexpected
+  associations and rejected requests wait at least one minute before another
+  attempt. A system-managed connection change resets the policy.
 
 ## Build and validation
 

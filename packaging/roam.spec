@@ -1,5 +1,5 @@
 Name:           roam
-%global upstream_version 0.2.0-rc.2
+%global upstream_version 0.2.0-rc.3
 Version:        0.2.0~rc.2
 Release:        1%{?dist}
 Summary:        Local Wi-Fi roaming assistant

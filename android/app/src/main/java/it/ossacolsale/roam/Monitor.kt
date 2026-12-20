@@ -18,7 +18,9 @@ internal data class Frame(
     val link: Link,
     val scans: List<Sample>,
     val latestScanMicros: Long? = scans.maxOfOrNull { it.micros },
-    val disabledProfiles: Int = 0
+    val disabledProfiles: Int = 0,
+    val wifiEnabled: Boolean = true,
+    val associating: Boolean = false
 )
 
 internal fun uniqueProfiles(all: List<Profile>): List<Profile> {
@@ -74,7 +76,7 @@ internal class Activation(val target: Decision, private val from: Int, val start
 internal data class Prompt(val token: Long, val target: Decision, val since: Long)
 internal data class Status(
     val message: String, val link: Link, val candidate: Sample?, val prompt: Prompt?,
-    val scanInfo: String, val needsPanel: Boolean = false
+    val scanInfo: String, val needsPanel: Boolean = false, val idle: Boolean = false
 )
 
 // Every entry, including decisions from notification actions, runs on one worker.
@@ -87,8 +89,10 @@ internal class Monitor(
 ) {
     private var source: Int? = null
     private var previous = 0L
-    private var missingSince: Long? = null
+    private var paused = true
     private var disconnectedSince: Long? = null
+    private var stableSince: Long? = null
+    private var retryAfter = 0L
     private val scanRequests = ArrayDeque<Long>()
     var activation: Activation? = null
         private set
@@ -104,17 +108,25 @@ internal class Monitor(
         }
     }
 
-    private fun checkSource(frame: Frame) {
-        val link = frame.link
-        if (!link.complete || link.ap <= 0 || link.name == null || profiles[link.id]?.name != link.name)
-            throw Blocked("Connettiti a una rete selezionata e verifica la posizione precisa.")
-        if (source != null && link.id != source)
-            throw Blocked("Rete cambiata fuori da Roam. Riavvia per continuare.")
-        source = link.id
+    private fun selectedLink(link: Link) = link.complete && link.ap > 0 &&
+        link.name != null && profiles[link.id]?.name == link.name
+
+    private fun resetPolicy() {
+        pending = null
+        stableSince = null
+        Policy.open(confirm, level, profiles.keys)
+    }
+
+    private fun pause(frame: Frame, message: String): Status {
+        if (!paused) resetPolicy()
+        paused = true
+        source = null
+        disconnectedSince = null
+        return status(message, frame).copy(idle = true)
     }
 
     private fun samples(frame: Frame) = frame.scans.filter {
-        it.id in profiles && profiles[it.id]?.name != frame.link.name && it.ap > 0 &&
+        it.id in profiles && (!frame.link.complete || profiles[it.id]?.name != frame.link.name) && it.ap > 0 &&
             it.dbm in -126..-1 && it.micros > 0 &&
             frame.now * 1000 - it.micros in 0..30_000_000
     }.groupBy { it.ap }.values.mapNotNull { group ->
@@ -141,52 +153,63 @@ internal class Monitor(
             scans.none { now - it.micros / 1000 < recent }
     }
 
-    fun tick(token: Long? = null, accept: Boolean = false, panelOpen: Boolean = false): Status {
+    fun tick(token: Long? = null, accept: Boolean = false, panelOpen: Boolean = false,
+             moving: Boolean = true): Status {
         val frame = radio.frame()
         val now = frame.now
         val link = frame.link
+        val resumed = previous != 0L && now - previous > 60_000
+        previous = now
         val active = activation
         if (active != null) {
-            if (!active.observe(now, link)) return status(State.SWITCH.message, frame)
-            checkSourceAfterSwitch(link)
-            Policy.success(now)
-            source = link.id
-            activation = null
-            previous = now
-            return status("Associazione confermata · ${(now - active.start) / 1000} s", frame)
+            try {
+                if (!frame.wifiEnabled) throw Blocked("Wi-Fi spento")
+                if (!active.observe(now, link)) return status(State.SWITCH.message, frame)
+                if (!selectedLink(link)) throw Blocked("Profilo inatteso o oscurato")
+                Policy.success(now)
+                source = link.id
+                disconnectedSince = null
+                paused = false
+                activation = null
+                return status("Associazione confermata · ${(now - active.start) / 1000} s", frame)
+            } catch (e: Blocked) {
+                activation = null
+                Policy.failure(now, active.target)
+                retryAfter = now + 60_000
+                return status("${e.reason} · monitoraggio in attesa", frame)
+            }
         }
-
-        if (previous != 0L && now - previous > 60_000)
-            throw Blocked("Monitoraggio sospeso dal sistema. Controlla il risparmio energetico e riavvia.")
-        previous = now
-        if (!link.complete && source != null) {
-            val since = disconnectedSince ?: now.also { disconnectedSince = it }
-            pending = null
-            if (now - since >= 25_000) throw Blocked("Wi-Fi disconnesso. Connettiti a una rete selezionata e riavvia.")
-            return status("Connessione interrotta, attendo Android", frame)
-        }
-        if (disconnectedSince != null) {
-            if (now - checkNotNull(disconnectedSince) >= 25_000)
-                throw Blocked("Wi-Fi disconnesso. Connettiti a una rete selezionata e riavvia.")
+        if (resumed) resetPolicy()
+        if (!frame.wifiEnabled) return pause(frame, "Wi-Fi spento, monitoraggio in attesa")
+        if (link.complete && !selectedLink(link))
+            return pause(frame, "Rete non selezionata o non accessibile, monitoraggio in attesa")
+        if (link.complete) {
+            if (source != link.id) {
+                resetPolicy()
+                if (disconnectedSince != null || source != null) Policy.success(now)
+                source = link.id
+                disconnectedSince = null
+            }
+            paused = false
+            if (link.dbm !in -126..-1) {
+                resetPolicy()
+                return status("Segnale non disponibile, nessun cambio", frame)
+            }
+        } else {
+            if (source != null || paused || disconnectedSince == null) {
+                resetPolicy()
+                disconnectedSince = now
+            }
             source = null
-            checkSource(frame)
-            Policy.open(confirm, level, profiles.keys)
-            Policy.success(now)
-            disconnectedSince = null
-            missingSince = null
-            return status("Connessione ristabilita, monitoraggio ripreso", frame)
+            paused = false
+            if (frame.associating) {
+                resetPolicy()
+                return status("Associazione in corso, attendo Android", frame)
+            }
         }
-        checkSource(frame)
-        if (link.dbm !in -126..-1) {
-            if (missingSince == null) missingSince = now
-            if (now - checkNotNull(missingSince) > 30_000)
-                throw Blocked("Segnale assente. Controlla Wi-Fi e permessi, poi riavvia.")
-            pending = null
-            return status("Segnale non disponibile, nessun cambio", frame)
-        }
-        missingSince = null
+        if (now < retryAfter) return status("Pausa dopo un tentativo fallito", frame)
         val scans = samples(frame)
-        val decision = Policy.evaluate(now, link, scans)
+        val decision = Policy.evaluate(now, link.takeIf { it.complete }, scans)
         val candidate = scans.find { it.id == decision.id && it.ap == decision.ap }
         val old = pending
         pending = null
@@ -203,34 +226,45 @@ internal class Monitor(
         if (decision.state == State.SWITCH) return activate(frame, decision)
         val searching = decision.state == State.SEEKING || decision.state == State.DEGRADING
         val validating = decision.state == State.READY || decision.state == State.ASK
-        val weak = link.dbm <= -72
-        var message = decision.state.message
+        val weak = !link.complete || link.dbm <= -72
+        val offlineIdle = !link.complete && scans.isEmpty() && now - checkNotNull(disconnectedSince) >= 30_000
+        val stable = link.complete && decision.state == State.STABLE && link.dbm >= -65
+        if (stable) stableSince = stableSince ?: now else stableSince = null
+        val idle = offlineIdle || stableSince?.let { now - it >= 30_000 } == true
+        var message = when {
+            !link.complete && scans.isEmpty() -> "Nessuna rete selezionata rilevata, monitoraggio in attesa"
+            !link.complete && searching -> "Connessione assente, cerco reti selezionate"
+            else -> decision.state.message
+        }
+        if (resumed) message = "Monitoraggio ripreso · $message"
         // A short app scan can replace the system panel's results before the next observation.
-        if (!panelOpen && (searching || validating) && canRequestScan(now, scans, weak)) {
+        if (!panelOpen && (searching || validating) && canRequestScan(now, scans, weak) &&
+            (!offlineIdle || moving || scanRequests.isEmpty() || now - scanRequests.last() >= 120_000)) {
             scanRequests.addLast(now)
             if (!radio.scan()) message += "\nScansione limitata, attendo dati passivi"
         }
-        return status(message, frame, candidate, pending).copy(needsPanel = searching && weak)
-    }
-
-    private fun checkSourceAfterSwitch(link: Link) {
-        if (link.name == null || profiles[link.id]?.name != link.name)
-            throw Blocked("Profilo inatteso o oscurato. Verifica la connessione.")
+        return status(message, frame, candidate, pending).copy(needsPanel = searching && weak && (link.complete || !offlineIdle), idle = idle)
     }
 
     private fun activate(first: Frame, target: Decision): Status {
         val fresh = radio.frame()
-        checkSource(fresh)
         val link = fresh.link
         val scans = samples(fresh)
         val sample = scans.find { it.id == target.id && it.ap == target.ap }
-        if (link.ap != first.link.ap || link.dbm !in -126..-1 || sample == null ||
-            fresh.now - first.now > 2000 || Policy.evaluate(fresh.now, link, scans) != target)
+        val sameSource = if (first.link.complete) selectedLink(link) && link.id == first.link.id &&
+            link.ap == first.link.ap && link.dbm in -126..-1
+        else !link.complete && !fresh.associating
+        if (!fresh.wifiEnabled || !sameSource || sample == null || fresh.now - first.now > 2000 ||
+            Policy.evaluate(fresh.now, link.takeIf { it.complete }, scans) != target)
             return status("Condizioni cambiate, nessun cambio", fresh)
         if (target.state == State.ASK)
             check(Policy.confirm(fresh.now, true) == target.copy(state = State.SWITCH))
+        if (!radio.enable(target.id)) {
+            Policy.failure(fresh.now, target)
+            retryAfter = fresh.now + 60_000
+            return status("Richiesta rifiutata da Android, monitoraggio in attesa", fresh)
+        }
         activation = Activation(target, link.id, fresh.now)
-        if (!radio.enable(target.id)) throw Blocked("Richiesta rifiutata da Android. Verifica la rete.")
         return status(State.SWITCH.message, fresh, sample)
     }
 }
